@@ -17,7 +17,7 @@
 # The barrier pair still precedes the ds_loads that read the data it protects.
 # CHECK-LABEL: @barrier_cover
 # CHECK: s_barrier_signal
-# CHECK: s_barrier_wait
+# CHECK-NEXT: s_barrier_wait
 # CHECK: ds_load_b128
 
 st.func @barrier_cover() {

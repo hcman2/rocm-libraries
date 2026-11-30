@@ -911,6 +911,8 @@ TEST_F(DAGSchedulerPassTest, LoopCarriedWorkgroupBarrierUsesWmmaQueueDepth) {
     EXPECT_EQ(positionOf(*bb, ir.headWait), positionOf(*bb, ir.headSignal) + 1)
         << scheduleOrder(*bb);
     EXPECT_GT(wmmaCountBefore(*bb, ir.laterSignal), kDepth) << scheduleOrder(*bb);
+    EXPECT_EQ(positionOf(*bb, ir.laterWait), positionOf(*bb, ir.laterSignal) + 1)
+        << scheduleOrder(*bb);
     EXPECT_LT(positionOf(*bb, ir.headSignal), positionOf(*bb, ir.laterSignal))
         << scheduleOrder(*bb);
 }
@@ -925,6 +927,8 @@ TEST_F(DAGSchedulerPassTest, LoopCarriedWorkgroupBarrierStaysWithEstimatorWithou
 
     EXPECT_GT(wmmaCountBefore(*bb, ir.headSignal), 4) << scheduleOrder(*bb);
     EXPECT_EQ(positionOf(*bb, ir.headWait), positionOf(*bb, ir.headSignal) + 1)
+        << scheduleOrder(*bb);
+    EXPECT_EQ(positionOf(*bb, ir.laterWait), positionOf(*bb, ir.laterSignal) + 1)
         << scheduleOrder(*bb);
     EXPECT_LT(positionOf(*bb, ir.headSignal), positionOf(*bb, ir.laterSignal))
         << scheduleOrder(*bb);
@@ -2917,10 +2921,11 @@ TEST_F(DAGSchedulerPassTest, ClusterBarrierSccRule_DisabledSplitsChainBehindBarr
 
     const std::string order = scheduleOrder(*body);
     // The compare hoists above the barrier and leaves its reader behind, so the
-    // barrier is scheduled straight through the chain's live range.
+    // barrier still splits the chain's live range. The all-wave signal/wait
+    // nevertheless remains one adjacent scheduling unit.
     EXPECT_LT(positionOf(*body, sccDef), firstBarrierSignalPosition(*body)) << order;
-    EXPECT_LT(firstBarrierSignalPosition(*body), positionOf(*body, sccReader)) << order;
-    EXPECT_LT(positionOf(*body, sccReader), lastBarrierWaitPosition(*body)) << order;
+    EXPECT_EQ(lastBarrierWaitPosition(*body), firstBarrierSignalPosition(*body) + 1) << order;
+    EXPECT_LT(lastBarrierWaitPosition(*body), positionOf(*body, sccReader)) << order;
     EXPECT_LT(lastBarrierWaitPosition(*body), positionOf(*body, tensorLoad)) << order;
     EXPECT_TRUE(barrierSplitsChain(*body, {sccDef, sccReader}))
         << "nothing keeps the chain together once the rule is disabled:" << order;

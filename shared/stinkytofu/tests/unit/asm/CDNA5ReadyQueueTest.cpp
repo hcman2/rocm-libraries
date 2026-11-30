@@ -65,20 +65,20 @@ StinkyInstruction* makeSCmpDef(BasicBlock& bb) {
     return inst;
 }
 
-StinkyInstruction* makeWorkgroupBarrierSignal(BasicBlock& bb, int ldsToken) {
+StinkyInstruction* makeBarrierSignal(BasicBlock& bb, int ldsToken, int barrierId = -1) {
     AsmIRBuilder builder(bb, GfxArchID::Gfx1250);
     StinkyInstruction* inst =
         builder.create(getMCIDByUOp(GFX::s_barrier_signal, GfxArchID::Gfx1250));
-    inst->addSrcReg(StinkyRegister(-1));
+    inst->addSrcReg(StinkyRegister(barrierId));
     inst->addSrcReg(StinkyRegister(RegType::LDS, ldsToken, 1));
     inst->addDestReg(StinkyRegister(RegType::LDS, ldsToken, 1));
     return inst;
 }
 
-StinkyInstruction* makeWorkgroupBarrierWait(BasicBlock& bb, int ldsToken) {
+StinkyInstruction* makeBarrierWait(BasicBlock& bb, int ldsToken, int barrierId = -1) {
     AsmIRBuilder builder(bb, GfxArchID::Gfx1250);
     StinkyInstruction* inst = builder.create(getMCIDByUOp(GFX::s_barrier_wait, GfxArchID::Gfx1250));
-    inst->addSrcReg(StinkyRegister(-1));
+    inst->addSrcReg(StinkyRegister(barrierId));
     inst->addSrcReg(StinkyRegister(RegType::LDS, ldsToken, 1));
     inst->addDestReg(StinkyRegister(RegType::LDS, ldsToken, 1));
     return inst;
@@ -90,8 +90,8 @@ StinkyInstruction* makeWorkgroupBarrierWait(BasicBlock& bb, int ldsToken) {
 // hold.
 void pickWithOpenChainAndOnlyBarriersReady(CDNA5ReadyQueue& queue, BasicBlock& bb) {
     StinkyInstruction* sccDef = makeSCmpDef(bb);
-    StinkyInstruction* barrierSignal = makeWorkgroupBarrierSignal(bb, /*ldsToken=*/1);
-    StinkyInstruction* barrierWait = makeWorkgroupBarrierWait(bb, /*ldsToken=*/1);
+    StinkyInstruction* barrierSignal = makeBarrierSignal(bb, /*ldsToken=*/1);
+    StinkyInstruction* barrierWait = makeBarrierWait(bb, /*ldsToken=*/1);
 
     DAGNode defNode(sccDef, /*id=*/0);
     defNode.sccChainId = 1;
@@ -190,6 +190,49 @@ TEST_F(CDNA5ReadyQueueTest, OpenSccChainWithOnlyBarriersReadyAborts) {
             pickWithOpenChainAndOnlyBarriersReady(queue, *bb);
         },
         "open SCC chain but only barriers are ready");
+}
+
+TEST_F(CDNA5ReadyQueueTest, AllWaveSignalForcesItsWaitBeforeIndependentWork) {
+    PassContext ctx = makeClusterBarrierCtx(/*clusterBarrier=*/false);
+    CDNA5ReadyQueue queue(ctx);
+
+    StinkyInstruction* signal = makeBarrierSignal(*bb, /*ldsToken=*/1);
+    StinkyInstruction* wait = makeBarrierWait(*bb, /*ldsToken=*/1);
+    StinkyInstruction* independent =
+        createVAddInBlock(bb, GfxArchID::Gfx1250, /*destReg=*/40, /*src0Reg=*/41, /*src1Reg=*/42);
+    DAGNode signalNode(signal, /*id=*/0);
+    DAGNode waitNode(wait, /*id=*/1);
+    DAGNode independentNode(independent, /*id=*/2);
+
+    queue.push(&signalNode);
+    EXPECT_EQ(queue.pickOne(), &signalNode);
+
+    // The independent VALU is otherwise preferred over a barrier. Once -1 is open, however,
+    // adjacency is an architectural invariant and its wait must issue first.
+    queue.push(&independentNode);
+    queue.push(&waitNode);
+    EXPECT_EQ(queue.pickOne(), &waitNode);
+    EXPECT_EQ(queue.pickOne(), &independentNode);
+}
+
+TEST_F(CDNA5ReadyQueueTest, NamedBarrierKeepsSplitPhaseScheduling) {
+    PassContext ctx = makeClusterBarrierCtx(/*clusterBarrier=*/false);
+    CDNA5ReadyQueue queue(ctx);
+
+    StinkyInstruction* signal = makeBarrierSignal(*bb, /*ldsToken=*/1, /*barrierId=*/-3);
+    StinkyInstruction* wait = makeBarrierWait(*bb, /*ldsToken=*/1, /*barrierId=*/-3);
+    StinkyInstruction* independent =
+        createVAddInBlock(bb, GfxArchID::Gfx1250, /*destReg=*/40, /*src0Reg=*/41, /*src1Reg=*/42);
+    DAGNode signalNode(signal, /*id=*/0);
+    DAGNode waitNode(wait, /*id=*/1);
+    DAGNode independentNode(independent, /*id=*/2);
+
+    queue.push(&signalNode);
+    EXPECT_EQ(queue.pickOne(), &signalNode);
+    queue.push(&independentNode);
+    queue.push(&waitNode);
+    EXPECT_EQ(queue.pickOne(), &independentNode);
+    EXPECT_EQ(queue.pickOne(), &waitNode);
 }
 
 TEST_F(CDNA5ReadyQueueTest, QueueFillBurstIncludesEntriesRetiredWhileFilling) {

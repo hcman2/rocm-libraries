@@ -2724,6 +2724,29 @@ DAGNode* CDNA5ReadyQueue::pickOne() {
         return node;
     };
 
+    // Workgroup barrier id -1 is one indivisible scheduling unit. Once its signal issues, the
+    // matching wait must be the very next instruction; named/cluster barriers keep their
+    // split-phase behavior. The wait is expected to become ready from the signal's DAG edge.
+    if (openBarrierIds_.count(-1) != 0) {
+        DAGNode* wait = nullptr;
+        for (DAGNode* candidate : barrierQueue)
+            if (isBarrierWait(*candidate->inst) && barrierId(*candidate->inst) == -1) {
+                wait = candidate;
+                break;
+            }
+        if (wait == nullptr)
+            STINKY_UNREACHABLE(
+                "CDNA5ReadyQueue::pickOne: all-wave barrier signal issued without a ready wait");
+        barrierQueue.erase(wait);
+        modelInstIssue(*wait->inst);
+        resetActiveWindow();
+        dsSpread_.noteOpen(wait->id, wmmaIssuedCountThisRegion_);
+        wmmaQueueFillPending_ = wmmaQueueOn() && loopQueueFillPolicy_.value_or(false);
+        PASS_DEBUG(std::cerr << "[DAG CDNA5 pickOne] paired all-wave wait dagId=" << wait->id
+                             << "\n";);
+        return rememberPick(wait);
+    }
+
     // Promotion decision (formerly the forced-barrier phase). Records which phase
     // must fire now; the non-promoted phases below gate themselves off via
     // isPromote(), and the promoted node issues through its own phase — one entry
