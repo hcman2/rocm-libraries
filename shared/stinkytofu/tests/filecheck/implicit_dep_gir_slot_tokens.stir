@@ -37,7 +37,11 @@ st.func @gir_slot_tokens_separate_buffers() {
 # CHECK: LDS0 = "st.tensor_load_to_lds"(s[0:3]
 # CHECK: ^loop:
 # CHECK-NEXT: LDS0 = "st.tensor_load_to_lds"(s[4:7]
+# CHECK-SAME: mod.memtoken = { tokens = [0], roles = [0], operands = [0], rings = [2], phases = [0], genIds = [300] }
 # CHECK-NEXT: "st.ds_load_b64"(v10, LDS1)
+# The token also states which storage it is: operand 0, ring 2, and the phase the access lands on
+# (the rotated read is phase 1 of the same ring), under the generation that rotates it.
+# CHECK-SAME: mod.memtoken = { tokens = [1], roles = [0], operands = [0], rings = [2], phases = [1], genIds = [300] }
 
 st.func @gir_slot_tokens_rotating_ring() {
 ^entry:
@@ -95,7 +99,10 @@ st.func @gir_slot_tokens_three_copy_rotation() {
 # CHECK: ^loop:
 # CHECK-NEXT: LDS0 = "st.tensor_load_to_lds"(s[4:7]
 # CHECK-NEXT: LDS0 = "st.s_barrier_signal"
+# A fence names a storage rather than an access, so it carries the storage's identity and no genId.
+# CHECK-SAME: mod.memtoken = { tokens = [0], roles = [0], operands = [0], rings = [2], phases = [0], genIds = [-1] }
 # CHECK-NEXT: LDS0 = "st.s_barrier_wait"
+# CHECK-SAME: mod.memtoken = { tokens = [0], roles = [0], operands = [0], rings = [2], phases = [0], genIds = [-1] }
 # CHECK-NEXT: "st.ds_load_b64"(v10, LDS0)
 
 st.func @gir_slot_tokens_split_fence_bridge() {

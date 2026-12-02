@@ -132,7 +132,25 @@ std::string girWhere(const StinkyInstruction* inst, const BasicBlock* block, siz
            std::to_string(index);
 }
 
-using GirSlotTokens = std::map<const StinkyInstruction*, std::set<int>>;
+// The GIR-derived tokens of one instruction, keyed by regId so they keep the ascending order the
+// bare storage ids always had.
+using GirTokenSet = std::map<int, MemToken>;
+using GirSlotTokens = std::map<const StinkyInstruction*, GirTokenSet>;
+
+// Two facts about one regId that disagree are not a fact. A regId is a concrete storage, so
+// `operand`, `ring` and `phase` agree wherever it is named; `genId` is per access and may not.
+// Whatever differs is dropped to unknown so a token never states more than every writer proved.
+void mergeGirPayload(MemToken& into, const MemToken& from) {
+    if (into.operand != from.operand) into.operand = -1;
+    if (into.ring != from.ring) into.ring = -1;
+    if (into.phase != from.phase) into.phase = -1;
+    if (into.genId != from.genId) into.genId = -1;
+}
+
+void addGirToken(GirTokenSet& tokens, const MemToken& token) {
+    auto [slot, fresh] = tokens.emplace(token.regId, token);
+    if (!fresh) mergeGirPayload(slot->second, token);
+}
 using GirFencePieces = std::map<const StinkyInstruction*, std::vector<StinkyInstruction*>>;
 
 // A materialized split fence has no GIR action tying its two physical instructions together.
@@ -247,10 +265,28 @@ GirSlotTokens collectGirSlotTokens(Function& func, AnalysisManager& AM) {
     std::map<StaticAccessKey, int> schedulingTokens;
     std::map<EndpointKey, std::set<size_t>> endpointAccesses;
 
+    // The identity each storage id stands for, read off every occurrence that names it. A fence
+    // has no access of its own, so its tokens take their payload from here.
+    std::map<int, MemToken> storageIdentity;
+    const auto occurrenceToken = [&](const GirAccessOccurrence& occurrence) {
+        MemToken token(occurrence.storage, MemTokenSource::GirDerived);
+        if (occurrence.accessIndex < frames.contract.accesses.size()) {
+            const GirAccessSpec& access = frames.contract.accesses[occurrence.accessIndex];
+            token.operand = access.operand;
+            token.ring = access.ring;
+            token.phase = occurrenceGeneration(access, occurrence.frame);
+            token.genId = access.genId;
+        }
+        return token;
+    };
+
     PASS_DEBUG(std::cerr << "[GirToken] occurrences=" << frames.occurrences.size() << "\n");
     for (const GirAccessOccurrence& occurrence : frames.occurrences) {
         endpointAccesses[EndpointKey{occurrence.inst, occurrence.frame, occurrence.storage}].insert(
             occurrence.accessIndex);
+        const MemToken identity = occurrenceToken(occurrence);
+        auto [known, learned] = storageIdentity.emplace(occurrence.storage, identity);
+        if (!learned) mergeGirPayload(known->second, identity);
 
         auto selected = schedulingFrames.find(occurrence.inst->getParent());
         if (selected == schedulingFrames.end() || !(occurrence.frame == selected->second)) continue;
@@ -261,7 +297,7 @@ GirSlotTokens collectGirSlotTokens(Function& func, AnalysisManager& AM) {
             STINKY_UNREACHABLE(
                 "StinkyBuildImplicitDependencyPass: one static access maps to multiple "
                 "single-frame tokens");
-        tokens[occurrence.inst].insert(occurrence.storage);
+        addGirToken(tokens[occurrence.inst], identity);
         const GirAccessSpec* access = occurrence.accessIndex < frames.contract.accesses.size()
                                           ? &frames.contract.accesses[occurrence.accessIndex]
                                           : nullptr;
@@ -282,6 +318,15 @@ GirSlotTokens collectGirSlotTokens(Function& func, AnalysisManager& AM) {
 
     const auto& hazards = AM.getResult<GirFrameHazardAnalysis>(func);
     const GirFencePieces splitFencePieces = collectGirFencePieces(func);
+    // A fence names a storage, not an access, so it carries the storage's identity and no genId.
+    const auto fenceToken = [&](int storage) {
+        MemToken token(storage, MemTokenSource::GirDerived);
+        if (auto identity = storageIdentity.find(storage); identity != storageIdentity.end()) {
+            token = identity->second;
+            token.genId = -1;
+        }
+        return token;
+    };
     const auto tokensAtEndpoint = [&](const StinkyInstruction* inst, const GirFrame& frame,
                                       int storage) {
         auto access = endpointAccesses.find(EndpointKey{inst, frame, storage});
@@ -315,7 +360,7 @@ GirSlotTokens collectGirSlotTokens(Function& func, AnalysisManager& AM) {
             for (const StinkyInstruction* piece : pieces) {
                 answered.insert(piece);
                 for (const GirFrameHazard& hazard : covered->second)
-                    if (hazard.storage >= 0) tokens[piece].insert(hazard.storage);
+                    if (hazard.storage >= 0) addGirToken(tokens[piece], fenceToken(hazard.storage));
             }
             PASS_DEBUG({
                 const char* mnemonic = fence->getHwInstDesc() && fence->getHwInstDesc()->mnemonic
@@ -382,9 +427,8 @@ GirSlotTokens collectGirSlotTokens(Function& func, AnalysisManager& AM) {
                 for (int token : bridge) std::cerr << token << ",";
                 std::cerr << "\n";
             });
-            for (const StinkyInstruction* piece : pieces) {
-                tokens[piece].insert(bridge.begin(), bridge.end());
-            }
+            for (const StinkyInstruction* piece : pieces)
+                for (int storage : bridge) addGirToken(tokens[piece], fenceToken(storage));
         }
     }
     return tokens;
@@ -524,10 +568,14 @@ void setPseudoRegistersInBlock(BasicBlock& bb, PassContext& passCtx,
         if (!enableMemoryTokenDependencies) continue;
         if (!inst->getModifier<MemTokenData>() && takesLdsToken(*inst)) {
             if (auto slots = girTokens.find(inst); slots != girTokens.end()) {
-                inst->addModifier<MemTokenData>(
-                    MemTokenData{std::vector<int>(slots->second.begin(), slots->second.end()),
-                                 MemTokenSource::GirDerived});
-                setGirSyncComment(*inst, slots->second);
+                std::vector<MemToken> derived;
+                std::set<int> regIds;
+                for (const auto& [regId, token] : slots->second) {
+                    derived.push_back(token);
+                    regIds.insert(regId);
+                }
+                inst->addModifier<MemTokenData>(MemTokenData{std::move(derived)});
+                setGirSyncComment(*inst, regIds);
             }
         }
         const MemTokenData* mt = inst->getModifier<MemTokenData>();

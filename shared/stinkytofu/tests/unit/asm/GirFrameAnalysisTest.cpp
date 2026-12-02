@@ -982,6 +982,87 @@ TEST(GirFrameAnalysisTest, FrameSchedulingDoesNotMaterializeLegacyMemoryTokenReg
     EXPECT_FALSE(hasLdsRegister(read->getDestRegs()));
 }
 
+// A derived token states which storage it stands for in the contract's own vocabulary:
+// `(operand, phase)` is the concrete slot, `ring` its buffer count. The write lands on phase 0 of
+// the selected frame; the read has `gdelta = 1`, so it names the OTHER buffer, phase 1. The regId
+// is the scheduling register and is what the dependence edge keys on.
+TEST(GirFrameAnalysisTest, DerivedTokensCarryTheOccurrencesStorageIdentity) {
+    Function function("token_payload");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(loop, loop);
+    StinkyInstruction* copy = createTensorLoadInBlock(loop, GfxArchID::Gfx1250, 0, 8);
+    copy->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 0, -1, false}}});
+    StinkyInstruction* read = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20);
+    read->addModifier<GirActionData>(
+        GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 1, -1, false}}});
+    function.setStringMetaData(kGirFrameContractKey, kRingTwoContract);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    createStinkyBuildImplicitDependencyPass()->run(function, context, analyses);
+
+    const auto* written = copy->getModifier<MemTokenData>();
+    const auto* readTokens = read->getModifier<MemTokenData>();
+    ASSERT_NE(written, nullptr);
+    ASSERT_NE(readTokens, nullptr);
+    ASSERT_EQ(written->tokens.size(), 1u);
+    ASSERT_EQ(readTokens->tokens.size(), 1u);
+
+    const MemToken& write = written->tokens[0];
+    const MemToken& readToken = readTokens->tokens[0];
+    EXPECT_NE(write.regId, readToken.regId);
+    for (const MemToken* token : {&write, &readToken}) {
+        EXPECT_EQ(token->role, MemTokenRole::Discharge);
+        EXPECT_EQ(token->source, MemTokenSource::GirDerived);
+        EXPECT_EQ(token->operand, 0);
+        EXPECT_EQ(token->ring, 2);
+        EXPECT_EQ(token->genId, 0);
+    }
+    EXPECT_EQ(write.phase, 0);
+    EXPECT_EQ(readToken.phase, 1);
+
+    // Payload never decides the dependence: the LDS register is the regId and nothing else.
+    const auto ldsIndices = [](const std::vector<StinkyRegister>& regs) {
+        std::vector<uint32_t> indices;
+        for (const StinkyRegister& reg : regs)
+            if (reg.isRegister() && reg.reg.type == RegType::LDS) indices.push_back(reg.reg.idx);
+        return indices;
+    };
+    EXPECT_EQ(ldsIndices(copy->getDestRegs()),
+              std::vector<uint32_t>{static_cast<uint32_t>(write.regId)});
+    EXPECT_EQ(ldsIndices(read->getSrcRegs()),
+              std::vector<uint32_t>{static_cast<uint32_t>(readToken.regId)});
+}
+
+// A token a frontend wrote is never rewritten by the pass that derives GIR tokens for the
+// instructions that carry none: same ids, same authorship, no payload invented.
+TEST(GirFrameAnalysisTest, ExplicitTokensKeepTheirContainerThroughDerivation) {
+    Function function("explicit_tokens_kept");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* block = function.createBasicBlock("entry");
+    StinkyInstruction* copy = createTensorLoadInBlock(block, GfxArchID::Gfx1250, 0, 8);
+    StinkyInstruction* read = createDsReadB128InBlock(block, GfxArchID::Gfx1250, 0, 20);
+    const MemTokenData written(std::vector<int>{7}, MemTokenSource::ExplicitFrontend);
+    copy->addModifier<MemTokenData>(written);
+    read->addModifier<MemTokenData>(written);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    createStinkyBuildImplicitDependencyPass()->run(function, context, analyses);
+
+    for (const StinkyInstruction* inst : {copy, read}) {
+        const auto* kept = inst->getModifier<MemTokenData>();
+        ASSERT_NE(kept, nullptr);
+        EXPECT_EQ(kept->tokens, written.tokens);
+    }
+}
+
 TEST(GirFrameAnalysisTest, FrameWaitPassInsertsTensorWaitAtTaggedConsumer) {
     Function function("wait");
     setFunctionArch(function, GfxArchID::Gfx1250);
