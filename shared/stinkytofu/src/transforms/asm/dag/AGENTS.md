@@ -133,6 +133,7 @@ Each concern has one model. Query it; do not build a second copy beside it.
 | WMMA queue and cover | `outstandingWmmas()`, `effectiveWmmaQueueDepth()`, `queuedCoverCycles()`. |
 | Barrier placement | The barrier thresholds (`barrierWmmaThresholds_`). |
 | Prefetch placement | `prefetchEarliestWmma_` and `needByWindow_`. |
+| GIR fence anti-hoist | The memory token (`MemTokenData`, `scheduleRegIds()` view). `pinGirFenceWindows` and `pinGirWarPaths` are residual pins for what the token does not yet cover; do not add a new RegionDAG-only constraint beside the token. |
 
 - The scoreboard counts instructions, not cycles. Do not convert its answer to cycles with
   an ad-hoc factor. If a rule needs cycles, that is a separate design discussion.

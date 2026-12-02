@@ -506,6 +506,64 @@ discharge is computed is unsafe: a read floats above the fence that was its only
 publication point, and the counter flow then reports
 `Cross-agent GIR hazard has an unfenced exact frame-graph path`.
 
+### The token is a container
+
+`MemTokenData` holds a list of `MemToken`s rather than bare integers. A token is
+register-like:
+
+| Field | Meaning |
+| --- | --- |
+| `regId` | The LDS pseudo-register the DAG and waitcnt key on. This is what the token was before it became a container. |
+| `role` | `Discharge` (the default) or `ScheduleOnly`. |
+| `source` | `Unknown`, `GirDerived` or `ExplicitFrontend`. Provenance only; it is not serialized. |
+| `operand`, `ring`, `phase`, `genId` | Optional identity payload, `-1` when unknown. `(operand, phase)` names the concrete storage `regId` stands for. |
+
+Consumers do not iterate the list. They ask one of two views:
+
+- `dischargeIds()` is the **waitcnt and counter-flow view**: the `Discharge`
+  tokens' `regId`s. `WaitDataflow`, `GirFrameCounterFlow` and
+  `TDMLoadWaveSyncPass` read it, through `dischargeTokens(inst)` when they need
+  the container of an instruction that has at least one.
+- `scheduleRegIds()` is the **scheduler view**: every token's `regId`.
+  `StinkyBuildImplicitDependencyPass` turns it into the LDS pseudo-register
+  operands the register DAG orders by.
+
+Two invariants keep the roles apart. A `ScheduleOnly` token is invisible to
+waitcnt, and an instruction holding only `ScheduleOnly` tokens counts as
+**untagged**, so the conservative untagged fallback still applies to it. The
+waitcnt def-use chain and PHI placement skip an LDS pseudo-register that only a
+`ScheduleOnly` token planted (`isScheduleOnlyLdsOperand`); the scheduler's own
+register DAG does not. A token the scheduler needs therefore cannot make
+waitcnt wait.
+
+`StinkyBuildImplicitDependencyPass` fills the payload where the GIR token is
+derived (`collectGirSlotTokens`). Where two writers of one `regId` disagree on a
+field, that field drops to `-1` rather than claim more than both proved.
+
+**Dual writers.** An instruction can be tagged by a frontend (`rocisa` or the
+logical lowering, `source = ExplicitFrontend`) and have tokens derived for it
+too. The explicit `regId`s are authoritative: they are never renumbered, and the
+derived ones are not unioned in, because nothing proves the frame's coverage is
+the cut the frontend meant and a discharge set that grows without that proof
+grows waitcnt. What the frame does know is the identity of the storage a
+`regId` names, so an explicit token that states none takes it, provided every
+fact it does state agrees. A contradicting token is left as written.
+`MemTokenConsistencyCheckPass` then audits that, across a function, discharge
+tokens pair one `regId` with one `(operand, phase)`; a renumbering or a shared
+`regId` aborts. `ScheduleOnly` tokens are alias classes with registers of their
+own and are not held to that pairing.
+
+The text form of `mod.memtoken` lists `roles`, `operands`, `rings`, `phases` and
+`genIds` after `tokens` only when some token has a non-default role or a
+payload, so a plain frontend token prints and parses exactly as before.
+
+**What is not tokenized yet.** Nothing emits a `ScheduleOnly` token, so the
+anti-hoist of a read above a fence is still carried by the discharge `regId`
+alone, and the scheduler's residual constraints still come from the pins in
+`RegionDAG` (`pinGirFenceWindows`, `pinGirWarPaths`). Expressing those windows
+as tokens is the behavior change this container was built to allow; until it
+lands the pins are the authority for the cases the token does not cover.
+
 ### Worked example
 
 Three unrolled loop copies over an eight-slot ring, as the assembly comments
