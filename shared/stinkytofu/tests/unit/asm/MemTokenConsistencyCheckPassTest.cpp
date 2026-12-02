@@ -101,4 +101,66 @@ st.func @mixed_tokens() {
     EXPECT_DEATH(runPass(*func), "inconsistent memory tokens");
 }
 
+// Identity audit: one regId <-> one (operand, phase) storage across the function.
+TEST_F(MemTokenConsistencyCheckPassTest, OneToOneTokenIdentityIsConsistent) {
+    std::string irString = R"(
+st.func @identity_ok() {
+^entry:
+  v[0:1] = "st.ds_load_b64"(v10) { issueCycles = 1, latencyCycles = 52, mod.memtoken = { tokens = [0], roles = [0], operands = [0], rings = [2], phases = [0], genIds = [-1] } }
+  v[2:3] = "st.ds_load_b64"(v11) { issueCycles = 1, latencyCycles = 52, mod.memtoken = { tokens = [0], roles = [0], operands = [0], rings = [2], phases = [0], genIds = [-1] } }
+  v[4:5] = "st.ds_load_b64"(v12) { issueCycles = 1, latencyCycles = 52, mod.memtoken = { tokens = [1], roles = [0], operands = [0], rings = [2], phases = [1], genIds = [-1] } }
+}
+)";
+    StinkyIRConverter converter(arch);
+    Function* func = converter.convertToFunction(irString);
+    ASSERT_NE(func, nullptr);
+    runPass(*func);  // must not abort
+}
+
+// The same storage named by two regIds: a renumbering the waitcnt proof would not notice.
+TEST_F(MemTokenConsistencyCheckPassTest, SameStorageUnderTwoRegIdsAborts) {
+    std::string irString = R"(
+st.func @identity_two_regids() {
+^entry:
+  v[0:1] = "st.ds_load_b64"(v10) { issueCycles = 1, latencyCycles = 52, mod.memtoken = { tokens = [0], roles = [0], operands = [0], rings = [2], phases = [0], genIds = [-1] } }
+  v[2:3] = "st.ds_load_b64"(v11) { issueCycles = 1, latencyCycles = 52, mod.memtoken = { tokens = [7], roles = [0], operands = [0], rings = [2], phases = [0], genIds = [-1] } }
+}
+)";
+    StinkyIRConverter converter(arch);
+    Function* func = converter.convertToFunction(irString);
+    ASSERT_NE(func, nullptr);
+    EXPECT_DEATH(runPass(*func), "token identity is not one-to-one");
+}
+
+// One regId naming two storages.
+TEST_F(MemTokenConsistencyCheckPassTest, OneRegIdForTwoStoragesAborts) {
+    std::string irString = R"(
+st.func @identity_two_storages() {
+^entry:
+  v[0:1] = "st.ds_load_b64"(v10) { issueCycles = 1, latencyCycles = 52, mod.memtoken = { tokens = [0], roles = [0], operands = [0], rings = [2], phases = [0], genIds = [-1] } }
+  v[2:3] = "st.ds_load_b64"(v11) { issueCycles = 1, latencyCycles = 52, mod.memtoken = { tokens = [0], roles = [0], operands = [1], rings = [2], phases = [0], genIds = [-1] } }
+}
+)";
+    StinkyIRConverter converter(arch);
+    Function* func = converter.convertToFunction(irString);
+    ASSERT_NE(func, nullptr);
+    EXPECT_DEATH(runPass(*func), "token identity is not one-to-one");
+}
+
+// A ScheduleOnly token is an alias class with a regId of its own; sharing a storage with a
+// discharge token under a different regId is legitimate.
+TEST_F(MemTokenConsistencyCheckPassTest, ScheduleOnlyAliasClassIsNotAudited) {
+    std::string irString = R"(
+st.func @identity_schedule_only() {
+^entry:
+  v[0:1] = "st.ds_load_b64"(v10) { issueCycles = 1, latencyCycles = 52, mod.memtoken = { tokens = [0], roles = [0], operands = [0], rings = [2], phases = [0], genIds = [-1] } }
+  v[2:3] = "st.ds_load_b64"(v11) { issueCycles = 1, latencyCycles = 52, mod.memtoken = { tokens = [0, 9], roles = [0, 1], operands = [0, 0], rings = [2, 2], phases = [0, 0], genIds = [-1, -1] } }
+}
+)";
+    StinkyIRConverter converter(arch);
+    Function* func = converter.convertToFunction(irString);
+    ASSERT_NE(func, nullptr);
+    runPass(*func);  // must not abort
+}
+
 }  // namespace

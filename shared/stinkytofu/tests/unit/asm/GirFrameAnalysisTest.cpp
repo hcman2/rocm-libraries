@@ -1360,7 +1360,7 @@ TEST(GirFrameAnalysisTest, CrossAgentRingAliasWarDrainsBeforeBarrier) {
         const auto* signalTokens = instructions[signalIndex]->getModifier<MemTokenData>();
         const auto* waitTokens = instructions[i]->getModifier<MemTokenData>();
         allWarPairsTokenized &= signalTokens && waitTokens && !signalTokens->tokens.empty() &&
-                                signalTokens->tokenIds() == waitTokens->tokenIds();
+                                signalTokens->scheduleRegIds() == waitTokens->scheduleRegIds();
         if (signalTokens && waitTokens) {
             const auto hasLdsToken = [](const std::vector<StinkyRegister>& registers, int token) {
                 return std::any_of(registers.begin(), registers.end(), [&](const auto& reg) {
@@ -1368,7 +1368,7 @@ TEST(GirFrameAnalysisTest, CrossAgentRingAliasWarDrainsBeforeBarrier) {
                            reg.reg.idx == static_cast<uint32_t>(token);
                 });
             };
-            for (int token : signalTokens->tokenIds()) {
+            for (int token : signalTokens->scheduleRegIds()) {
                 allWarPairsTokenized &= hasLdsToken(instructions[signalIndex]->getSrcRegs(), token);
                 allWarPairsTokenized &=
                     hasLdsToken(instructions[signalIndex]->getDestRegs(), token);

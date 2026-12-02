@@ -169,7 +169,7 @@ class MergeBarrierPassTest : public ::testing::Test {
     // Sorted unique memory-token ids on a barrier's MemTokenData modifier.
     static std::vector<int> tokensOf(const StinkyInstruction* inst) {
         std::vector<int> t;
-        if (const auto* mt = inst->getModifier<MemTokenData>()) t = mt->tokenIds();
+        if (const auto* mt = inst->getModifier<MemTokenData>()) t = mt->dischargeIds();
         std::sort(t.begin(), t.end());
         t.erase(std::unique(t.begin(), t.end()), t.end());
         return t;

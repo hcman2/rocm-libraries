@@ -257,7 +257,7 @@ bool hasUntaggedTensorAnchor(BasicBlock& bb, bool girFrameWaits) {
         auto* inst = dyn_cast<StinkyInstruction>(&ir);
         if (inst == nullptr) continue;
         if (isTensorAnchor(*inst) && !takesNoWait(*inst, girFrameWaits) &&
-            inst->getModifier<MemTokenData>() == nullptr)
+            dischargeTokens(*inst) == nullptr)
             return true;
     }
     return false;
@@ -293,9 +293,9 @@ std::vector<int> drainedTensorTokens(const DataflowState& state, int tensorCount
         for (int idx = 0; idx < drainedEnd; ++idx) {
             StinkyInstruction* op = q.ops[idx];
             if (op == nullptr) continue;
-            const auto* mt = op->getModifier<MemTokenData>();
+            const auto* mt = dischargeTokens(*op);
             if (mt == nullptr) continue;
-            const std::vector<int> ids = mt->tokenIds();
+            const std::vector<int> ids = mt->dischargeIds();
             out.insert(out.end(), ids.begin(), ids.end());
         }
     }
@@ -884,9 +884,9 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
                 // writer guards only readers/atomics.
                 if (!barrierMode && !isDSRead(*op) && !isDSAtomic(*op)) continue;
                 if (isOnSamePipeline(anchor, *op)) continue;
-                auto* opTokens = op->getModifier<MemTokenData>();
-                bool overlap =
-                    (opTokens == nullptr) || hasTokenOverlap(opTokens->tokenIds(), anchorTokens);
+                auto* opTokens = dischargeTokens(*op);
+                bool overlap = (opTokens == nullptr) ||
+                               hasTokenOverlap(opTokens->dischargeIds(), anchorTokens);
                 if (!overlap) continue;
                 tightenRequired(CK_DS, waitToDrain(CK_DS, qsize - idx));
             }
@@ -898,27 +898,27 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
     // only ever tightens, so leaving it on pins the anchor to the newest overlapping read -- a
     // drain to 0 -- however finely the frame model graded it.
     if (isLdsWriterAnchor(*inst) && !girStatesStorageWaits(*inst, girFrameWaits)) {
-        const auto* tk = inst->getModifier<MemTokenData>();
-        if (tk != nullptr) scanDsAntiDeps(*inst, tk->tokenIds(), /*barrierMode=*/false);
+        const auto* tk = dischargeTokens(*inst);
+        if (tk != nullptr) scanDsAntiDeps(*inst, tk->dischargeIds(), /*barrierMode=*/false);
     }
     // A GIR fence's tokens name hazards the frame counter flow already grades.
     if (isBarrier(*inst) && !girPlacedFence(*inst)) {
-        const auto* tk = inst->getModifier<MemTokenData>();
-        if (tk != nullptr) scanDsAntiDeps(*inst, tk->tokenIds(), /*barrierMode=*/true);
+        const auto* tk = dischargeTokens(*inst);
+        if (tk != nullptr) scanDsAntiDeps(*inst, tk->dischargeIds(), /*barrierMode=*/true);
     }
 
     // Tensor-side conservative scan: any tensor_load_to_lds in flight
     // that lacks MemTokenData cannot be proven disjoint from a tensor
     // anchor, so treat it as an extra dep. Tagged overlaps are already
     // covered by the SSA UD chain through LDS<token> pseudo-regs.
-    if (isTensorAnchor(*inst) && inst->getModifier<MemTokenData>() != nullptr &&
+    if (isTensorAnchor(*inst) && dischargeTokens(*inst) != nullptr &&
         !girOwnsOrdering(*inst, girFrameWaits)) {
         for (const auto& q : state.queues[CK_Tensor]) {
             const int qsize = static_cast<int>(q.ops.size());
             for (int idx = 0; idx < qsize; ++idx) {
                 StinkyInstruction* op = q.ops[idx];
                 if (op == inst) continue;
-                if (op->getModifier<MemTokenData>() == nullptr) {
+                if (dischargeTokens(*op) == nullptr) {
                     tightenRequired(CK_Tensor, waitToDrain(CK_Tensor, qsize - idx));
                 }
             }
@@ -935,9 +935,9 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
             for (int idx = 0; idx < qsize; ++idx) {
                 StinkyInstruction* op = q.ops[idx];
                 if (op == inst) continue;
-                auto* opTokens = op->getModifier<MemTokenData>();
-                bool overlap =
-                    (opTokens == nullptr) || hasTokenOverlap(opTokens->tokenIds(), anchorTokens);
+                auto* opTokens = dischargeTokens(*op);
+                bool overlap = (opTokens == nullptr) ||
+                               hasTokenOverlap(opTokens->dischargeIds(), anchorTokens);
                 if (!overlap) continue;
                 tightenRequired(CK_Async, waitToDrain(CK_Async, qsize - idx));
             }
@@ -945,8 +945,8 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
     };
 
     if (isLdsWriterAnchor(*inst) || isBarrier(*inst)) {
-        const auto* tk = inst->getModifier<MemTokenData>();
-        if (tk != nullptr) scanAsyncAntiDeps(tk->tokenIds());
+        const auto* tk = dischargeTokens(*inst);
+        if (tk != nullptr) scanAsyncAntiDeps(tk->dischargeIds());
     }
 
     // WAR-on-LDS for the tensor counter, mirroring scanAsyncAntiDeps. tensorcnt tracks
@@ -963,9 +963,9 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
                 StinkyInstruction* op = q.ops[idx];
                 if (op == inst) continue;
                 if (!isTensorStore(*op)) continue;
-                auto* opTokens = op->getModifier<MemTokenData>();
-                bool overlap =
-                    (opTokens == nullptr) || hasTokenOverlap(opTokens->tokenIds(), anchorTokens);
+                auto* opTokens = dischargeTokens(*op);
+                bool overlap = (opTokens == nullptr) ||
+                               hasTokenOverlap(opTokens->dischargeIds(), anchorTokens);
                 if (!overlap) continue;
                 tightenRequired(CK_Tensor, waitToDrain(CK_Tensor, qsize - idx));
             }
@@ -973,36 +973,36 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
     };
 
     if (isLdsWriterAnchor(*inst) || isBarrier(*inst)) {
-        const auto* tk = inst->getModifier<MemTokenData>();
-        if (tk != nullptr) scanTensorAntiDeps(tk->tokenIds());
+        const auto* tk = dischargeTokens(*inst);
+        if (tk != nullptr) scanTensorAntiDeps(tk->dischargeIds());
     }
 
     // Conservative MemTokenData fallbacks. An untagged anchor or
     // untagged producer means we cannot prove disjointness, so we
     // force the matching counter to 0.
     if (isTensorAnchor(*inst) && !takesNoWait(*inst, girFrameWaits) &&
-        inst->getModifier<MemTokenData>() == nullptr &&
-        !girStatesStorageWaits(*inst, girFrameWaits) && anyOpInFlight(CK_Tensor)) {
+        dischargeTokens(*inst) == nullptr && !girStatesStorageWaits(*inst, girFrameWaits) &&
+        anyOpInFlight(CK_Tensor)) {
         required[CK_Tensor] = 0;
     }
     // A barrier is exempt only when GIR PLACED it, which is what the token scan above already
     // asks. A contract does not make every barrier in the function a frame fence.
     const bool asyncAnchor = (isLdsWriterAnchor(*inst) && !takesNoWait(*inst, girFrameWaits)) ||
                              (isBarrier(*inst) && !girPlacedFence(*inst));
-    if (asyncAnchor && inst->getModifier<MemTokenData>() == nullptr && anyOpInFlight(CK_Async)) {
+    if (asyncAnchor && dischargeTokens(*inst) == nullptr && anyOpInFlight(CK_Async)) {
         required[CK_Async] = 0;
     }
-    if (isLdsWriterAnchor(*inst) && inst->getModifier<MemTokenData>() == nullptr &&
+    if (isLdsWriterAnchor(*inst) && dischargeTokens(*inst) == nullptr &&
         !girStatesStorageWaits(*inst, girFrameWaits) && !girOwnsOrdering(*inst, girFrameWaits) &&
         anyOpInFlight(CK_DS) && !isDSWrite(*inst)) {
         required[CK_DS] = 0;
     }
     if (isBarrier(*inst) && !girPlacedFence(*inst) && anyOpInFlight(CK_DS)) {
-        bool needs = inst->getModifier<MemTokenData>() == nullptr;
+        bool needs = dischargeTokens(*inst) == nullptr;
         if (!needs) {
             for (const auto& q : state.queues[CK_DS]) {
                 for (StinkyInstruction* op : q.ops) {
-                    if (op->getModifier<MemTokenData>() == nullptr) {
+                    if (dischargeTokens(*op) == nullptr) {
                         needs = true;
                         break;
                     }
@@ -1269,11 +1269,11 @@ void WaitDataflow::finalizePlan(WaitInsertionPlan& plan) const {
                     // absent from the first-trip queue. Preserve their token
                     // provenance for downstream wave/cluster synchronization.
                     const auto* contract = inst->getModifier<SWaitTensorCntData>();
-                    const auto* tokens = inst->getModifier<MemTokenData>();
+                    const auto* tokens = dischargeTokens(*inst);
                     if (isBarrier(*inst) && contract != nullptr && contract->tlcnt >= 0 &&
                         tokens != nullptr) {
                         auto& drained = applySpec.tensorTokens;
-                        const std::vector<int> ids = tokens->tokenIds();
+                        const std::vector<int> ids = tokens->dischargeIds();
                         drained.insert(drained.end(), ids.begin(), ids.end());
                         std::sort(drained.begin(), drained.end());
                         drained.erase(std::unique(drained.begin(), drained.end()), drained.end());

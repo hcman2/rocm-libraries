@@ -1191,13 +1191,43 @@ struct MemTokenData : public TypedModifier<MemTokenData> {
         return tokens.empty();
     }
 
-    /// The regId of every token, in order, whatever its role: the pre-role view. Transitional --
-    /// each consumer moves to `dischargeIds()` or `scheduleRegIds()` once it honours roles.
-    std::vector<int> tokenIds() const {
+    /// The discharge view: the regIds of the `Discharge` tokens, in order. This is the set waitcnt
+    /// and counter flow prove disjointness over and drain. A `ScheduleOnly` token is not in it.
+    std::vector<int> dischargeIds() const {
+        std::vector<int> ids;
+        for (const MemToken& token : tokens)
+            if (token.role == MemTokenRole::Discharge) ids.push_back(token.regId);
+        return ids;
+    }
+
+    /// The schedule view: the regIds of every token, in order, whatever its role. These are the
+    /// `RegType::LDS` registers the dependence graph attaches to the instruction.
+    std::vector<int> scheduleRegIds() const {
         std::vector<int> ids;
         ids.reserve(tokens.size());
         for (const MemToken& token : tokens) ids.push_back(token.regId);
         return ids;
+    }
+
+    /// Whether any token is a discharge token. An instruction without one is untagged as far as
+    /// waitcnt is concerned: a container of only `ScheduleOnly` tokens proves nothing.
+    bool hasDischarge() const {
+        for (const MemToken& token : tokens)
+            if (token.role == MemTokenRole::Discharge) return true;
+        return false;
+    }
+
+    /// Whether \p regId is named only by `ScheduleOnly` tokens here. Such an LDS register orders
+    /// the instruction for the scheduler and is invisible to waitcnt; a discharge token with the
+    /// same regId makes it visible again.
+    bool isScheduleOnlyReg(int regId) const {
+        bool named = false;
+        for (const MemToken& token : tokens) {
+            if (token.regId != regId) continue;
+            if (token.role == MemTokenRole::Discharge) return false;
+            named = true;
+        }
+        return named;
     }
 };
 

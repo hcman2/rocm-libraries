@@ -406,6 +406,24 @@ inline StinkyInstruction& getStinkyInst(IRList::reverse_iterator it) {
 //----------------------------------------------------------------------
 uint32_t getBytesPerGlobalLoad(const StinkyInstruction& inst);
 
+/// The memory tokens waitcnt may reason over: the instruction's `MemTokenData` when it names at
+/// least one `Discharge` token, else null. An instruction tagged only for the scheduler
+/// (`ScheduleOnly`) is untagged as far as waitcnt and counter flow are concerned, so it is held to
+/// the same conservative fallbacks as one with no tokens at all.
+inline const MemTokenData* dischargeTokens(const StinkyInstruction& inst) {
+    const MemTokenData* tokens = inst.getModifier<MemTokenData>();
+    return tokens != nullptr && tokens->hasDischarge() ? tokens : nullptr;
+}
+
+/// Whether \p reg, an operand of \p inst, is an LDS pseudo-register that only a `ScheduleOnly`
+/// token planted. It orders \p inst for the scheduler; waitcnt's def-use chain must not see it,
+/// or a token that is not in the discharge set would still ask for a wait.
+inline bool isScheduleOnlyLdsOperand(const StinkyInstruction& inst, const StinkyRegister& reg) {
+    if (!reg.isRegister() || reg.reg.type != RegType::LDS) return false;
+    const MemTokenData* tokens = inst.getModifier<MemTokenData>();
+    return tokens != nullptr && tokens->isScheduleOnlyReg(static_cast<int>(reg.reg.idx));
+}
+
 inline bool isMUBUFLoad(const StinkyInstruction& inst) {
     return inst.is(InstFlag::IF_MUBUFLoad);
 }

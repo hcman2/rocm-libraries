@@ -1291,6 +1291,118 @@ st.func @test_lds_war_disjoint_tokens() {
 }
 
 /**
+ * @brief ScheduleOnly tokens are invisible to the waitcnt token scan: the same program as
+ *        LdsWarMixedTokens, but the writer also carries a ScheduleOnly token 1 that the
+ *        token-1 reads hold as Discharge. The ScheduleOnly token must not widen the WAR set,
+ *        so the wait still leaves the two token-1 reads outstanding (dlcnt = 2).
+ */
+TEST_F(WaitCntInsertionTest, LdsWarScheduleOnlyWriterTokenIsInvisible) {
+    std::string irString = R"(
+st.func @test_lds_war_schedule_only_writer() {
+^entry:
+  v[0:1] = "st.ds_load_b64"(v10) { issueCycles = 1, latencyCycles = 52, mod.ds = { na = 1, offset = 0, gds = false }, mod.memtoken = { tokens = [0] } }
+  v[2:3] = "st.ds_load_b64"(v10) { issueCycles = 1, latencyCycles = 52, mod.ds = { na = 1, offset = 16, gds = false }, mod.memtoken = { tokens = [0] } }
+  v[4:5] = "st.ds_load_b64"(v10) { issueCycles = 1, latencyCycles = 52, mod.ds = { na = 1, offset = 32, gds = false }, mod.memtoken = { tokens = [1] } }
+  v[6:7] = "st.ds_load_b64"(v10) { issueCycles = 1, latencyCycles = 52, mod.ds = { na = 1, offset = 48, gds = false }, mod.memtoken = { tokens = [1] } }
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { issueCycles = 1, latencyCycles = 1, mod.memtoken = { tokens = [0, 1], roles = [0, 1], operands = [-1, -1], rings = [-1, -1], phases = [-1, -1], genIds = [-1, -1] } }
+}
+)";
+
+    StinkyIRConverter converter(getArch());
+    auto* func = parseIR(irString, converter);
+    ASSERT_NE(func, nullptr);
+
+    runInsertionPass(*func);
+
+    BasicBlock& entryBB = *func->begin();
+    StinkyInstruction* tensorLoad = findNthInst(entryBB, GFX::tensor_load_to_lds, 0);
+    ASSERT_NE(tensorLoad, nullptr);
+
+    SWaitCntData* waitBeforeWriter = findWaitCntBefore(entryBB, tensorLoad);
+    ASSERT_NE(waitBeforeWriter, nullptr);
+    EXPECT_EQ(waitBeforeWriter->dlcnt, 2)
+        << "A ScheduleOnly writer token must not pull the token-1 reads into the WAR set";
+    EXPECT_EQ(countWaitCnt(entryBB), 1);
+}
+
+/**
+ * @brief An instruction whose tokens are all ScheduleOnly counts as untagged: the
+ *        conservative widening of an untagged reader applies, instead of the reader's
+ *        (invisible) token being compared against the writer.
+ *   r0 tokens=[0] Discharge, r1 tokens=[0] ScheduleOnly only, r2 tokens=[1] Discharge,
+ *   writer tokens=[5]. Only r1 conflicts (untagged), so wait = reads after r1 = 1.
+ */
+TEST_F(WaitCntInsertionTest, LdsWarScheduleOnlyOnlyReaderCountsAsUntagged) {
+    std::string irString = R"(
+st.func @test_lds_war_schedule_only_reader() {
+^entry:
+  v[0:1] = "st.ds_load_b64"(v10) { issueCycles = 1, latencyCycles = 52, mod.ds = { na = 1, offset = 0, gds = false }, mod.memtoken = { tokens = [0] } }
+  v[2:3] = "st.ds_load_b64"(v10) { issueCycles = 1, latencyCycles = 52, mod.ds = { na = 1, offset = 16, gds = false }, mod.memtoken = { tokens = [0], roles = [1], operands = [-1], rings = [-1], phases = [-1], genIds = [-1] } }
+  v[4:5] = "st.ds_load_b64"(v10) { issueCycles = 1, latencyCycles = 52, mod.ds = { na = 1, offset = 32, gds = false }, mod.memtoken = { tokens = [1] } }
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { issueCycles = 1, latencyCycles = 1, mod.memtoken = { tokens = [5] } }
+}
+)";
+
+    StinkyIRConverter converter(getArch());
+    auto* func = parseIR(irString, converter);
+    ASSERT_NE(func, nullptr);
+
+    runInsertionPass(*func);
+
+    BasicBlock& entryBB = *func->begin();
+    StinkyInstruction* tensorLoad = findNthInst(entryBB, GFX::tensor_load_to_lds, 0);
+    ASSERT_NE(tensorLoad, nullptr);
+
+    SWaitCntData* waitBeforeWriter = findWaitCntBefore(entryBB, tensorLoad);
+    ASSERT_NE(waitBeforeWriter, nullptr)
+        << "The ScheduleOnly-only reader must be treated as untagged and widened in";
+    EXPECT_EQ(waitBeforeWriter->dlcnt, 1);
+    EXPECT_EQ(countWaitCnt(entryBB), 1);
+}
+
+/**
+ * @brief A Discharge LDS pseudo-register carries a RAW through the waitcnt def-use chain; the
+ *        same register named only by ScheduleOnly tokens does not. Both programs are the same
+ *        tensor_load -> ds_load pair joined by LDS7.
+ */
+TEST_F(WaitCntInsertionTest, LdsPseudoRegDischargeMakesRawScheduleOnlyDoesNot) {
+    // The writer holds Discharge token 8 and the reader Discharge token 9, so the token scans see
+    // them as disjoint. Only LDS7, the pseudo-register joining them, can order the pair.
+    auto build = [](const std::string& lds7Role) {
+        const std::string facts = ", rings = [-1, -1], phases = [-1, -1], genIds = [-1, -1] }";
+        const std::string common = ", roles = [" + lds7Role + ", 0], operands = [-1, -1]" + facts;
+        return std::string(R"(
+st.func @test_lds_pseudo_raw() {
+^entry:
+  LDS7 = "st.tensor_load_to_lds"(s[0:3], s[10:17]) { issueCycles = 1, latencyCycles = 1, mod.memtoken = { tokens = [7, 8])") +
+               common + R"( }
+  v[0:1] = "st.ds_load_b64"(v10, LDS7) { issueCycles = 1, latencyCycles = 52, mod.ds = { na = 1, offset = 0, gds = false }, mod.memtoken = { tokens = [7, 9])" +
+               common + R"( }
+}
+)";
+    };
+
+    {
+        StinkyIRConverter converter(getArch());
+        auto* func = parseIR(build("0"), converter);
+        ASSERT_NE(func, nullptr);
+        runInsertionPass(*func);
+        BasicBlock& bb = *func->begin();
+        EXPECT_GT(countWaitCnt(bb) + countTensorWaitCnt(bb), 0)
+            << "A Discharge LDS reg is a RAW the pass must wait on";
+    }
+    {
+        StinkyIRConverter converter(getArch());
+        auto* func = parseIR(build("1"), converter);
+        ASSERT_NE(func, nullptr);
+        runInsertionPass(*func);
+        BasicBlock& bb = *func->begin();
+        EXPECT_EQ(countWaitCnt(bb) + countTensorWaitCnt(bb), 0)
+            << "A ScheduleOnly LDS reg must not reach the waitcnt def-use chain";
+    }
+}
+
+/**
  * @brief Same-pipeline filter: ds_store with token-overlapping prior reads
  *        emits NO synthetic WAR wait.
  *

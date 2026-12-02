@@ -402,7 +402,7 @@ TEST(SWaitTensorCntData, BarrierContractRoundTripsThroughText) {
         EXPECT_EQ(contract->tlcnt, count);
         const auto* provenance = signal.getModifier<MemTokenData>();
         ASSERT_NE(provenance, nullptr);
-        EXPECT_EQ(provenance->tokenIds(), std::vector<int>({1}));
+        EXPECT_EQ(provenance->dischargeIds(), std::vector<int>({1}));
     }
 }
 
@@ -420,9 +420,10 @@ TEST(MemTokenData, BareIdsAreDischargeTokensInOrder) {
         EXPECT_EQ(token.source, MemTokenSource::ExplicitFrontend);
         EXPECT_FALSE(token.hasPayload());
     }
-    EXPECT_EQ(data.tokenIds(), (std::vector<int>{3, 1, 3}));
+    EXPECT_EQ(data.dischargeIds(), (std::vector<int>{3, 1, 3}));
+    EXPECT_EQ(data.scheduleRegIds(), (std::vector<int>{3, 1, 3}));
     // `{...}` of ints stays "ids", never "tokens".
-    EXPECT_EQ(MemTokenData(std::vector<int>{7}).tokenIds(), std::vector<int>{7});
+    EXPECT_EQ(MemTokenData(std::vector<int>{7}).dischargeIds(), std::vector<int>{7});
     EXPECT_TRUE(MemTokenData{}.empty());
 }
 

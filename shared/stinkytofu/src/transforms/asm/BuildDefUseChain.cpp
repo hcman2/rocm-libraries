@@ -120,6 +120,7 @@ void buildChains(Function& func, const DominanceInfo& domInfo, bool includePseud
             std::unordered_set<StinkyInstruction*> addedDefs;
             for (const auto& src : inst->getSrcRegs()) {
                 if (!src.isRegister() || (!includePseudo && isPseudoReg(src))) continue;
+                if (isScheduleOnlyLdsOperand(*inst, src)) continue;
 
                 for (unsigned s = 0; s < src.reg.num; ++s) {
                     auto it = currentDef.find(toRegKey(src, s));
@@ -131,6 +132,7 @@ void buildChains(Function& func, const DominanceInfo& domInfo, bool includePseud
 
             for (const auto& dest : inst->getDestRegs()) {
                 if (!dest.isRegister() || (!includePseudo && isPseudoReg(dest))) continue;
+                if (isScheduleOnlyLdsOperand(*inst, dest)) continue;
                 for (unsigned d = 0; d < dest.reg.num; ++d) currentDef[toRegKey(dest, d)] = inst;
             }
         }

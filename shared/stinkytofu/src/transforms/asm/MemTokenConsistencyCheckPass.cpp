@@ -23,6 +23,9 @@
 #include "stinkytofu/transforms/asm/MemTokenConsistencyCheckPass.hpp"
 
 #include <iostream>
+#include <map>
+#include <string>
+#include <utility>
 
 #include "stinkytofu/core/BasicBlock.hpp"
 #include "stinkytofu/core/PassManager.hpp"
@@ -80,6 +83,55 @@ static void checkConsistentMemTokens(const BasicBlock& bb) {
         "inconsistent MemTokenData across ds_load/ds_store/tensor_load in basic block");
 }
 
+// A discharge token's `regId` and its `(operand, phase)` identity are two names for one storage, so
+// across a function they must pair one-to-one. Two writers that tag the same storage under
+// different regIds (a renumbering), or one regId under two storages, have authored a token set
+// whose waitcnt disjointness proof and whose scheduling edges no longer talk about the same slots.
+// `ScheduleOnly` tokens are alias classes with registers of their own and are not held to this.
+static void checkTokenIdentityIsOneToOne(const Function& func) {
+    using Storage = std::pair<int, int>;  // (operand, phase)
+    std::map<int, Storage> storageOfReg;
+    std::map<Storage, int> regOfStorage;
+
+    const auto describe = [](int regId, const Storage& storage) {
+        return "regId " + std::to_string(regId) + " <-> (operand " + std::to_string(storage.first) +
+               ", phase " + std::to_string(storage.second) + ")";
+    };
+
+    for (const BasicBlock& bb : func) {
+        for (auto it = bb.begin(); it != bb.end(); ++it) {
+            const auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
+            if (!inst) continue;
+            const auto* data = inst->getModifier<MemTokenData>();
+            if (!data) continue;
+            for (const MemToken& token : data->tokens) {
+                if (token.role != MemTokenRole::Discharge) continue;
+                if (token.operand < 0 || token.phase < 0) continue;
+                const Storage storage{token.operand, token.phase};
+
+                auto [byReg, newReg] = storageOfReg.emplace(token.regId, storage);
+                auto [byStorage, newStorage] = regOfStorage.emplace(storage, token.regId);
+                if (newReg && newStorage) continue;
+                if (!newReg && byReg->second == storage && !newStorage &&
+                    byStorage->second == token.regId)
+                    continue;
+
+                std::cerr << "[MemTokenConsistencyCheck] ERROR: BB \"" << bb.getLabel()
+                          << "\" token identity is not one-to-one: this "
+                          << memTokenCandidateKind(*inst) << " states "
+                          << describe(token.regId, storage) << ", but the function already has ";
+                if (!newReg && byReg->second != storage)
+                    std::cerr << describe(token.regId, byReg->second);
+                else
+                    std::cerr << describe(byStorage->second, storage);
+                std::cerr << "\n";
+                report_fatal_error(
+                    "memory token identity (regId, operand, phase) is not one-to-one in function");
+            }
+        }
+    }
+}
+
 class MemTokenConsistencyCheckPass : public Pass {
    public:
     static char ID;
@@ -97,6 +149,7 @@ class MemTokenConsistencyCheckPass : public Pass {
         for (const BasicBlock& bb : func) {
             checkConsistentMemTokens(bb);
         }
+        checkTokenIdentityIsOneToOne(func);
         return PreservedAnalyses::all();
     }
 };

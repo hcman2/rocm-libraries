@@ -476,9 +476,9 @@ void tightenField(WaitCountSpec& spec, CounterKind counter, int wait) {
 void attachTensorTokens(WaitCountSpec& spec, const std::set<IssueKey>& producers) {
     if (spec.tensorCount == WaitCountSpec::kUnused) return;
     for (const IssueKey& producer : producers) {
-        const auto* tokens = producer.inst->getModifier<MemTokenData>();
+        const auto* tokens = dischargeTokens(*producer.inst);
         if (tokens) {
-            const std::vector<int> ids = tokens->tokenIds();
+            const std::vector<int> ids = tokens->dischargeIds();
             spec.tensorTokens.insert(spec.tensorTokens.end(), ids.begin(), ids.end());
         }
     }

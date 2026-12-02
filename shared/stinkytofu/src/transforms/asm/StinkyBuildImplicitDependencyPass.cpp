@@ -515,11 +515,11 @@ static bool processBarrier(StinkyInstruction& inst, const MemTokenData& mt,
 
     PASS_DEBUG(std::cerr << "[BuildImplicitDep] barrier BB label=\"" << bbLabel << "\" tokens=[";
                for (int t
-                    : mt.tokenIds()) std::cerr
+                    : mt.scheduleRegIds()) std::cerr
                << t << " ";
                std::cerr << "]\n");
 
-    for (int tokenId : mt.tokenIds()) {
+    for (int tokenId : mt.scheduleRegIds()) {
         addUniqueLdsDest(inst, tokenId);
         addUniqueLdsSrc(inst, tokenId);
     }
@@ -532,11 +532,11 @@ static void processLdsWriter(StinkyInstruction& inst, const MemTokenData& mt,
     PASS_DEBUG(std::cerr << "[BuildImplicitDep] LDS writer ("
                          << (isTensorLoad(inst) ? "tensor_load" : "ds_write") << ") tokens=[";
                for (int t
-                    : mt.tokenIds()) std::cerr
+                    : mt.scheduleRegIds()) std::cerr
                << t << " ";
                std::cerr << "] -> dest\n");
 
-    for (int tokenId : mt.tokenIds()) addUniqueLdsDest(inst, tokenId);
+    for (int tokenId : mt.scheduleRegIds()) addUniqueLdsDest(inst, tokenId);
 }
 
 // LDS readers (ds_read, global_store_async_from_lds_*, tensor_store_from_lds): LDS tokens to src.
@@ -548,11 +548,56 @@ static void processLdsReader(StinkyInstruction& inst, const MemTokenData& mt,
                                                    : "global_store_async_from_lds")
                          << ") tokens=[";
                for (int t
-                    : mt.tokenIds()) std::cerr
+                    : mt.scheduleRegIds()) std::cerr
                << t << " ";
                std::cerr << "] -> src\n");
 
-    for (int tokenId : mt.tokenIds()) addUniqueLdsSrc(inst, tokenId);
+    for (int tokenId : mt.scheduleRegIds()) addUniqueLdsSrc(inst, tokenId);
+}
+
+// Dual writers: an instruction a frontend already tagged AND the frame contract derives tokens
+// for. The explicit regIds are authoritative and never renumbered, and the derived ones are not
+// unioned in -- nothing here proves the frame's coverage is the cut the frontend meant, and a
+// discharge set that grows without that proof grows waitcnt. What the frame does know is the
+// identity of the storage a regId names, so a token that states none takes it, provided every
+// fact it does state agrees. A fact that disagrees leaves the token as written: the
+// MemTokenConsistencyCheck reports an identity that no longer names one storage.
+void normalizeExplicitTokens([[maybe_unused]] StinkyInstruction& inst, MemTokenData& explicitTokens,
+                             const GirTokenSet& derived) {
+    for (MemToken& token : explicitTokens.tokens) {
+        const auto match = derived.find(token.regId);
+        if (match == derived.end()) {
+            PASS_DEBUG(std::cerr << "[BuildImplicitDep] explicit token " << token.regId << " on "
+                                 << instMnemonic(&inst) << " has no GIR counterpart\n");
+            continue;
+        }
+        const MemToken& frame = match->second;
+        const bool agrees = (token.operand < 0 || token.operand == frame.operand) &&
+                            (token.ring < 0 || token.ring == frame.ring) &&
+                            (token.phase < 0 || token.phase == frame.phase) &&
+                            (token.genId < 0 || token.genId == frame.genId);
+        if (!agrees) {
+            PASS_DEBUG(std::cerr << "[BuildImplicitDep] explicit token " << token.regId << " on "
+                                 << instMnemonic(&inst)
+                                 << " states an identity the frame contract contradicts\n");
+            continue;
+        }
+        if (token.operand < 0) token.operand = frame.operand;
+        if (token.ring < 0) token.ring = frame.ring;
+        if (token.phase < 0) token.phase = frame.phase;
+        if (token.genId < 0) token.genId = frame.genId;
+    }
+    PASS_DEBUG({
+        for (const auto& [regId, frame] : derived) {
+            (void)frame;
+            const bool named =
+                std::any_of(explicitTokens.tokens.begin(), explicitTokens.tokens.end(),
+                            [&](const MemToken& token) { return token.regId == regId; });
+            if (!named)
+                std::cerr << "[BuildImplicitDep] GIR token " << regId << " on "
+                          << instMnemonic(&inst) << " is not in its explicit token set\n";
+        }
+    });
 }
 
 void setPseudoRegistersInBlock(BasicBlock& bb, PassContext& passCtx,
@@ -566,16 +611,20 @@ void setPseudoRegistersInBlock(BasicBlock& bb, PassContext& passCtx,
         legalizeImplicitSpecialRegisters(inst, wavefrontSize);
 
         if (!enableMemoryTokenDependencies) continue;
-        if (!inst->getModifier<MemTokenData>() && takesLdsToken(*inst)) {
+        if (takesLdsToken(*inst)) {
             if (auto slots = girTokens.find(inst); slots != girTokens.end()) {
-                std::vector<MemToken> derived;
-                std::set<int> regIds;
-                for (const auto& [regId, token] : slots->second) {
-                    derived.push_back(token);
-                    regIds.insert(regId);
+                if (auto* explicitTokens = inst->getModifier<MemTokenData>()) {
+                    normalizeExplicitTokens(*inst, *explicitTokens, slots->second);
+                } else {
+                    std::vector<MemToken> derived;
+                    std::set<int> regIds;
+                    for (const auto& [regId, token] : slots->second) {
+                        derived.push_back(token);
+                        regIds.insert(regId);
+                    }
+                    inst->addModifier<MemTokenData>(MemTokenData{std::move(derived)});
+                    setGirSyncComment(*inst, regIds);
                 }
-                inst->addModifier<MemTokenData>(MemTokenData{std::move(derived)});
-                setGirSyncComment(*inst, regIds);
             }
         }
         const MemTokenData* mt = inst->getModifier<MemTokenData>();
