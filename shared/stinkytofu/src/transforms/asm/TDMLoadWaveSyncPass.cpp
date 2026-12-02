@@ -26,7 +26,7 @@ using namespace stinkytofu;
 /// distinct TDM wait groups.
 std::vector<int> tdmTokens(const StinkyInstruction& inst) {
     const auto* mt = inst.getModifier<MemTokenData>();
-    return mt ? mt->tokens : std::vector<int>{};
+    return mt ? mt->tokenIds() : std::vector<int>{};
 }
 
 /// Sorted-unique union of two token vectors.
@@ -51,9 +51,10 @@ std::string barrierTag(const StinkyInstruction* waitInst) {
     if (waitInst != nullptr) {
         if (const auto* mt = waitInst->getModifier<MemTokenData>()) {
             tag += " [";
-            for (size_t i = 0; i < mt->tokens.size(); ++i) {
+            const std::vector<int> ids = mt->tokenIds();
+            for (size_t i = 0; i < ids.size(); ++i) {
                 if (i > 0) tag += ",";
-                tag += std::to_string(mt->tokens[i]);
+                tag += std::to_string(ids[i]);
             }
             tag += "]";
         }
@@ -255,7 +256,7 @@ class TDMLoadWaveSyncPass : public StinkyInstPass {
     /// it. Such fences have no reliable drained set to recover: guessing from the next
     /// consumer's token would misclassify loads and plant barriers at bogus boundaries.
     static std::vector<int> drainedSetForWait(StinkyInstruction* waitInst) {
-        if (const auto* wmt = waitInst->getModifier<MemTokenData>()) return wmt->tokens;
+        if (const auto* wmt = waitInst->getModifier<MemTokenData>()) return wmt->tokenIds();
         return {};
     }
 

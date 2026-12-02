@@ -1688,7 +1688,8 @@ static std::shared_ptr<StinkyAsmModule> toStinkyTofuModule(
         addModifiersToInstruction(stinkyInst, inst, asmCaps);
 
         if (auto memToken = inst->getMemToken()) {
-            stinkyInst->addModifier<MemTokenData>(MemTokenData{memToken->tokens});
+            stinkyInst->addModifier<MemTokenData>(
+                MemTokenData{memToken->tokens, MemTokenSource::ExplicitFrontend});
         }
         auto girAction = inst->getGirActionData();
         if (girAction) {

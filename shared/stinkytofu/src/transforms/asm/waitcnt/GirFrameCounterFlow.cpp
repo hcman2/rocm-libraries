@@ -477,9 +477,10 @@ void attachTensorTokens(WaitCountSpec& spec, const std::set<IssueKey>& producers
     if (spec.tensorCount == WaitCountSpec::kUnused) return;
     for (const IssueKey& producer : producers) {
         const auto* tokens = producer.inst->getModifier<MemTokenData>();
-        if (tokens)
-            spec.tensorTokens.insert(spec.tensorTokens.end(), tokens->tokens.begin(),
-                                     tokens->tokens.end());
+        if (tokens) {
+            const std::vector<int> ids = tokens->tokenIds();
+            spec.tensorTokens.insert(spec.tensorTokens.end(), ids.begin(), ids.end());
+        }
     }
     std::sort(spec.tensorTokens.begin(), spec.tensorTokens.end());
     spec.tensorTokens.erase(std::unique(spec.tensorTokens.begin(), spec.tensorTokens.end()),

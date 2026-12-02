@@ -402,6 +402,80 @@ TEST(SWaitTensorCntData, BarrierContractRoundTripsThroughText) {
         EXPECT_EQ(contract->tlcnt, count);
         const auto* provenance = signal.getModifier<MemTokenData>();
         ASSERT_NE(provenance, nullptr);
-        EXPECT_EQ(provenance->tokens, std::vector<int>({1}));
+        EXPECT_EQ(provenance->tokenIds(), std::vector<int>({1}));
     }
+}
+
+// ---------------------------------------------------------------------------
+// MemToken container
+// ---------------------------------------------------------------------------
+
+// A bare id list is the shape every frontend writes: every token is a plain discharge id, and the
+// container hands the same ids back in the same order.
+TEST(MemTokenData, BareIdsAreDischargeTokensInOrder) {
+    const MemTokenData data(std::vector<int>{3, 1, 3}, MemTokenSource::ExplicitFrontend);
+    ASSERT_EQ(data.tokens.size(), 3u);
+    for (const MemToken& token : data.tokens) {
+        EXPECT_EQ(token.role, MemTokenRole::Discharge);
+        EXPECT_EQ(token.source, MemTokenSource::ExplicitFrontend);
+        EXPECT_FALSE(token.hasPayload());
+    }
+    EXPECT_EQ(data.tokenIds(), (std::vector<int>{3, 1, 3}));
+    // `{...}` of ints stays "ids", never "tokens".
+    EXPECT_EQ(MemTokenData(std::vector<int>{7}).tokenIds(), std::vector<int>{7});
+    EXPECT_TRUE(MemTokenData{}.empty());
+}
+
+// A container with no role and no payload prints exactly as the bare-int modifier did, so existing
+// dumps and FileCheck lines keep their text.
+TEST(MemTokenData, BareIdsKeepTheirTextForm) {
+    Function function("memtoken_text");
+    BasicBlock* block = function.createBasicBlock("entry");
+    AsmIRBuilder builder(*block, GfxArchID::Gfx1250);
+    StinkyInstruction* inst = builder.createFence();
+    inst->addModifier<MemTokenData>(
+        MemTokenData(std::vector<int>{0, 2}, MemTokenSource::ExplicitFrontend));
+    const std::string text = toString(function);
+    EXPECT_NE(text.find("mod.memtoken = { tokens = [0,2] }"), std::string::npos) << text;
+}
+
+// Role and identity payload survive parse -> print -> parse. The source is authorship metadata
+// and is not part of the text.
+TEST(MemTokenData, RoleAndPayloadRoundTripThroughText) {
+    const std::string input =
+        "st.func @memtoken_container() {\n^entry:\n"
+        "  LDS1 = \"st.s_barrier_signal\"(-1, LDS1) { mod.memtoken = { tokens = [1,4], "
+        "roles = [0,1], operands = [2,-1], rings = [3,-1], phases = [1,-1], "
+        "genIds = [7,-1] } }\n}\n";
+    StinkyIRConverter converter({12, 5, 0});
+    const auto* original = converter.convertToFunction(input);
+    ASSERT_NE(original, nullptr);
+    StinkyIRConverter roundTrip({12, 5, 0});
+    const auto* restored = roundTrip.convertToFunction(toString(*original));
+    ASSERT_NE(restored, nullptr);
+    for (const auto* function : {original, restored}) {
+        const auto& signal = static_cast<const StinkyInstruction&>(*function->begin()->begin());
+        const auto* data = signal.getModifier<MemTokenData>();
+        ASSERT_NE(data, nullptr);
+        ASSERT_EQ(data->tokens.size(), 2u);
+        MemToken first(1);
+        first.operand = 2;
+        first.ring = 3;
+        first.phase = 1;
+        first.genId = 7;
+        MemToken second(4, MemTokenSource::Unknown, MemTokenRole::ScheduleOnly);
+        EXPECT_EQ(data->tokens[0], first);
+        EXPECT_EQ(data->tokens[1], second);
+    }
+}
+
+TEST(MemTokenDataDeathTest, DeserializeRejectsAnUnknownRole) {
+    Function function("memtoken_role_strict");
+    BasicBlock* block = function.createBasicBlock("entry");
+    AsmIRBuilder builder(*block, GfxArchID::Gfx1250);
+    StinkyInstruction* inst = builder.createFence();
+    ParsedModifierDict modifiers;
+    modifiers["mod.memtoken"]["tokens"] = "[1]";
+    modifiers["mod.memtoken"]["roles"] = "[2]";
+    EXPECT_DEATH(ModifierSerializer::deserialize(inst, modifiers), "unknown role");
 }

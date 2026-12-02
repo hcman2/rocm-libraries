@@ -231,7 +231,8 @@ std::vector<StinkyInstruction*> lowerRocisaSBarrier(rocisa::Instruction& inst,
     StinkyInstruction* signalInst = requireTensorCompletion(createSignal());
     StinkyInstruction* waitInst = createWait();
     if (auto memToken = inst.getMemToken()) {
-        signalInst->addModifier<MemTokenData>(MemTokenData{memToken->tokens});
+        signalInst->addModifier<MemTokenData>(
+            MemTokenData{memToken->tokens, MemTokenSource::ExplicitFrontend});
     }
     return {waitInst, signalInst};
 }

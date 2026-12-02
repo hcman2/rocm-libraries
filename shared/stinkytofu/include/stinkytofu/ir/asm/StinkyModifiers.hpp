@@ -1118,13 +1118,87 @@ struct CommentData : public TypedModifier<CommentData> {
     std::string comment;
 };
 
+/// What a memory token asks of the consumers that read it.
+///
+///   Discharge     the token is a scheduling register (an LDS dependency edge) AND a member of
+///                 the discharge set that waitcnt / counter flow prove disjointness over.
+///   ScheduleOnly  the token is a scheduling register only. It builds the LDS def-use edge, and
+///                 waitcnt / counter flow behave as if the token were absent, so it can never
+///                 grow the published discharge set.
+enum class MemTokenRole : uint8_t { Discharge, ScheduleOnly };
+
+/// Which path authored a token. Debug and migration aid only: no consumer may branch on it, so
+/// codegen cannot depend on whether a token came from the GIR frame contract or from a frontend.
+enum class MemTokenSource : uint8_t { Unknown, GirDerived, ExplicitFrontend };
+
+/// One memory token: the scheduling register identity of a shared-memory slot (or alias class),
+/// plus optional facts about it.
+///
+/// `regId` is the authority. It maps 1:1 to a `RegType::LDS` register index and is the only field
+/// scheduling and waitcnt key on. `operand` / `ring` / `phase` / `genId` are identity payload in
+/// the GIR frame contract's vocabulary -- `(operand, phase)` names the concrete storage that
+/// `regId` stands for. They are optional (-1 = unknown), so an explicit frontend token that knows
+/// nothing but its id is a complete, valid token.
+struct MemToken {
+    int regId = -1;
+    MemTokenRole role = MemTokenRole::Discharge;
+    MemTokenSource source = MemTokenSource::Unknown;
+    int operand = -1;
+    int ring = -1;
+    int phase = -1;
+    int genId = -1;
+
+    MemToken() = default;
+    // Explicit so a brace list of ints keeps meaning "token ids", never "tokens".
+    explicit MemToken(int regId, MemTokenSource source = MemTokenSource::Unknown,
+                      MemTokenRole role = MemTokenRole::Discharge)
+        : regId(regId), role(role), source(source) {}
+
+    /// Whether any identity payload is set.
+    bool hasPayload() const {
+        return operand >= 0 || ring >= 0 || phase >= 0 || genId >= 0;
+    }
+    /// Whether the token is anything but a bare, discharge-role id of unknown authorship.
+    bool isPlain() const {
+        return role == MemTokenRole::Discharge && source == MemTokenSource::Unknown &&
+               !hasPayload();
+    }
+
+    bool operator==(const MemToken&) const = default;
+};
+
+/// The memory tokens one instruction carries.
+///
+/// Producers of bare ids (frontend conversion, GIR derivation, legalization) use the
+/// `vector<int>` constructor and say who authored the ids. Consumers read a view of the vector
+/// rather than the vector, so a role is honoured in one place.
 struct MemTokenData : public TypedModifier<MemTokenData> {
     static constexpr Modifier::Type Type = Modifier::Type::MEM_TOKEN;
 
-    std::vector<int> tokens;
+    std::vector<MemToken> tokens;
 
-    MemTokenData(const std::vector<int>& tokens = {})
-        : TypedModifier<MemTokenData>(), tokens(tokens) {}
+    MemTokenData() : TypedModifier<MemTokenData>() {}
+    explicit MemTokenData(std::vector<MemToken> tokens)
+        : TypedModifier<MemTokenData>(), tokens(std::move(tokens)) {}
+    /// Bare ids, all `Discharge`. \p source records who wrote them.
+    MemTokenData(const std::vector<int>& ids, MemTokenSource source = MemTokenSource::Unknown)
+        : TypedModifier<MemTokenData>() {
+        tokens.reserve(ids.size());
+        for (int id : ids) tokens.emplace_back(id, source);
+    }
+
+    bool empty() const {
+        return tokens.empty();
+    }
+
+    /// The regId of every token, in order, whatever its role: the pre-role view. Transitional --
+    /// each consumer moves to `dischargeIds()` or `scheduleRegIds()` once it honours roles.
+    std::vector<int> tokenIds() const {
+        std::vector<int> ids;
+        ids.reserve(tokens.size());
+        for (const MemToken& token : tokens) ids.push_back(token.regId);
+        return ids;
+    }
 };
 
 /// Stable identity of one physical realization of a finalized GIR action.

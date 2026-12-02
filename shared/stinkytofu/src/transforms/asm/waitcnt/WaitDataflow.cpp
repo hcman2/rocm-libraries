@@ -295,7 +295,8 @@ std::vector<int> drainedTensorTokens(const DataflowState& state, int tensorCount
             if (op == nullptr) continue;
             const auto* mt = op->getModifier<MemTokenData>();
             if (mt == nullptr) continue;
-            out.insert(out.end(), mt->tokens.begin(), mt->tokens.end());
+            const std::vector<int> ids = mt->tokenIds();
+            out.insert(out.end(), ids.begin(), ids.end());
         }
     }
     std::sort(out.begin(), out.end());
@@ -885,7 +886,7 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
                 if (isOnSamePipeline(anchor, *op)) continue;
                 auto* opTokens = op->getModifier<MemTokenData>();
                 bool overlap =
-                    (opTokens == nullptr) || hasTokenOverlap(opTokens->tokens, anchorTokens);
+                    (opTokens == nullptr) || hasTokenOverlap(opTokens->tokenIds(), anchorTokens);
                 if (!overlap) continue;
                 tightenRequired(CK_DS, waitToDrain(CK_DS, qsize - idx));
             }
@@ -898,12 +899,12 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
     // drain to 0 -- however finely the frame model graded it.
     if (isLdsWriterAnchor(*inst) && !girStatesStorageWaits(*inst, girFrameWaits)) {
         const auto* tk = inst->getModifier<MemTokenData>();
-        if (tk != nullptr) scanDsAntiDeps(*inst, tk->tokens, /*barrierMode=*/false);
+        if (tk != nullptr) scanDsAntiDeps(*inst, tk->tokenIds(), /*barrierMode=*/false);
     }
     // A GIR fence's tokens name hazards the frame counter flow already grades.
     if (isBarrier(*inst) && !girPlacedFence(*inst)) {
         const auto* tk = inst->getModifier<MemTokenData>();
-        if (tk != nullptr) scanDsAntiDeps(*inst, tk->tokens, /*barrierMode=*/true);
+        if (tk != nullptr) scanDsAntiDeps(*inst, tk->tokenIds(), /*barrierMode=*/true);
     }
 
     // Tensor-side conservative scan: any tensor_load_to_lds in flight
@@ -936,7 +937,7 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
                 if (op == inst) continue;
                 auto* opTokens = op->getModifier<MemTokenData>();
                 bool overlap =
-                    (opTokens == nullptr) || hasTokenOverlap(opTokens->tokens, anchorTokens);
+                    (opTokens == nullptr) || hasTokenOverlap(opTokens->tokenIds(), anchorTokens);
                 if (!overlap) continue;
                 tightenRequired(CK_Async, waitToDrain(CK_Async, qsize - idx));
             }
@@ -945,7 +946,7 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
 
     if (isLdsWriterAnchor(*inst) || isBarrier(*inst)) {
         const auto* tk = inst->getModifier<MemTokenData>();
-        if (tk != nullptr) scanAsyncAntiDeps(tk->tokens);
+        if (tk != nullptr) scanAsyncAntiDeps(tk->tokenIds());
     }
 
     // WAR-on-LDS for the tensor counter, mirroring scanAsyncAntiDeps. tensorcnt tracks
@@ -964,7 +965,7 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
                 if (!isTensorStore(*op)) continue;
                 auto* opTokens = op->getModifier<MemTokenData>();
                 bool overlap =
-                    (opTokens == nullptr) || hasTokenOverlap(opTokens->tokens, anchorTokens);
+                    (opTokens == nullptr) || hasTokenOverlap(opTokens->tokenIds(), anchorTokens);
                 if (!overlap) continue;
                 tightenRequired(CK_Tensor, waitToDrain(CK_Tensor, qsize - idx));
             }
@@ -973,7 +974,7 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
 
     if (isLdsWriterAnchor(*inst) || isBarrier(*inst)) {
         const auto* tk = inst->getModifier<MemTokenData>();
-        if (tk != nullptr) scanTensorAntiDeps(tk->tokens);
+        if (tk != nullptr) scanTensorAntiDeps(tk->tokenIds());
     }
 
     // Conservative MemTokenData fallbacks. An untagged anchor or
@@ -1272,7 +1273,8 @@ void WaitDataflow::finalizePlan(WaitInsertionPlan& plan) const {
                     if (isBarrier(*inst) && contract != nullptr && contract->tlcnt >= 0 &&
                         tokens != nullptr) {
                         auto& drained = applySpec.tensorTokens;
-                        drained.insert(drained.end(), tokens->tokens.begin(), tokens->tokens.end());
+                        const std::vector<int> ids = tokens->tokenIds();
+                        drained.insert(drained.end(), ids.begin(), ids.end());
                         std::sort(drained.begin(), drained.end());
                         drained.erase(std::unique(drained.begin(), drained.end()), drained.end());
                     }

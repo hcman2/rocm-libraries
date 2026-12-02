@@ -471,11 +471,11 @@ static bool processBarrier(StinkyInstruction& inst, const MemTokenData& mt,
 
     PASS_DEBUG(std::cerr << "[BuildImplicitDep] barrier BB label=\"" << bbLabel << "\" tokens=[";
                for (int t
-                    : mt.tokens) std::cerr
+                    : mt.tokenIds()) std::cerr
                << t << " ";
                std::cerr << "]\n");
 
-    for (int tokenId : mt.tokens) {
+    for (int tokenId : mt.tokenIds()) {
         addUniqueLdsDest(inst, tokenId);
         addUniqueLdsSrc(inst, tokenId);
     }
@@ -488,11 +488,11 @@ static void processLdsWriter(StinkyInstruction& inst, const MemTokenData& mt,
     PASS_DEBUG(std::cerr << "[BuildImplicitDep] LDS writer ("
                          << (isTensorLoad(inst) ? "tensor_load" : "ds_write") << ") tokens=[";
                for (int t
-                    : mt.tokens) std::cerr
+                    : mt.tokenIds()) std::cerr
                << t << " ";
                std::cerr << "] -> dest\n");
 
-    for (int tokenId : mt.tokens) addUniqueLdsDest(inst, tokenId);
+    for (int tokenId : mt.tokenIds()) addUniqueLdsDest(inst, tokenId);
 }
 
 // LDS readers (ds_read, global_store_async_from_lds_*, tensor_store_from_lds): LDS tokens to src.
@@ -504,11 +504,11 @@ static void processLdsReader(StinkyInstruction& inst, const MemTokenData& mt,
                                                    : "global_store_async_from_lds")
                          << ") tokens=[";
                for (int t
-                    : mt.tokens) std::cerr
+                    : mt.tokenIds()) std::cerr
                << t << " ";
                std::cerr << "] -> src\n");
 
-    for (int tokenId : mt.tokens) addUniqueLdsSrc(inst, tokenId);
+    for (int tokenId : mt.tokenIds()) addUniqueLdsSrc(inst, tokenId);
 }
 
 void setPseudoRegistersInBlock(BasicBlock& bb, PassContext& passCtx,
@@ -525,7 +525,8 @@ void setPseudoRegistersInBlock(BasicBlock& bb, PassContext& passCtx,
         if (!inst->getModifier<MemTokenData>() && takesLdsToken(*inst)) {
             if (auto slots = girTokens.find(inst); slots != girTokens.end()) {
                 inst->addModifier<MemTokenData>(
-                    MemTokenData{std::vector<int>(slots->second.begin(), slots->second.end())});
+                    MemTokenData{std::vector<int>(slots->second.begin(), slots->second.end()),
+                                 MemTokenSource::GirDerived});
                 setGirSyncComment(*inst, slots->second);
             }
         }

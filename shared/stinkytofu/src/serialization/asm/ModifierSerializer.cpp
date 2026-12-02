@@ -520,7 +520,31 @@ bool serializeVisit(const MatrixFmtModifiers& mod, std::ostream& os) {
 
 // MemTokenData
 bool serializeVisit(const MemTokenData& mod, std::ostream& os) {
-    os << ", mod.memtoken = { tokens = " << vectorToString(mod.tokens) << " }";
+    std::vector<int> ids;
+    bool extras = false;
+    for (const MemToken& token : mod.tokens) {
+        ids.push_back(token.regId);
+        extras = extras || token.role != MemTokenRole::Discharge || token.hasPayload();
+    }
+    // `tokens` comes first and alone for a container of bare discharge ids, the only shape a
+    // frontend that knows nothing but ids writes, so existing dumps and checks keep their text.
+    // The per-token facts follow only when some token carries a role or identity payload.
+    // `MemToken::source` is authorship metadata for migration audits, not IR semantics, so it is
+    // deliberately not part of the text: a parsed token reads back as `Unknown`.
+    os << ", mod.memtoken = { tokens = " << vectorToString(ids);
+    if (extras) {
+        const auto field = [&](const char* name, auto&& get) {
+            std::vector<int> values;
+            for (const MemToken& token : mod.tokens) values.push_back(get(token));
+            os << ", " << name << " = " << vectorToString(values);
+        };
+        field("roles", [](const MemToken& t) { return static_cast<int>(t.role); });
+        field("operands", [](const MemToken& t) { return t.operand; });
+        field("rings", [](const MemToken& t) { return t.ring; });
+        field("phases", [](const MemToken& t) { return t.phase; });
+        field("genIds", [](const MemToken& t) { return t.genId; });
+    }
+    os << " }";
     return true;
 }
 
@@ -750,7 +774,24 @@ void deserializeVisit(StinkyInstruction* inst, const std::string& attrKey,
         }
     } else if (attrKey == "mod.memtoken") {
         if (fields.contains("tokens")) {
-            inst->addModifier(MemTokenData(getIntVector(fields, "tokens")));
+            MemTokenData data(getIntVector(fields, "tokens"));
+            // A per-token list shorter than `tokens` leaves the rest at their defaults.
+            const auto apply = [&](const char* name, auto&& set) {
+                const std::vector<int> values = getIntVector(fields, name);
+                for (size_t i = 0; i < values.size() && i < data.tokens.size(); ++i)
+                    set(data.tokens[i], values[i]);
+            };
+            apply("roles", [](MemToken& t, int v) {
+                if (v != static_cast<int>(MemTokenRole::Discharge) &&
+                    v != static_cast<int>(MemTokenRole::ScheduleOnly))
+                    STINKY_UNREACHABLE("mod.memtoken has an unknown role");
+                t.role = static_cast<MemTokenRole>(v);
+            });
+            apply("operands", [](MemToken& t, int v) { t.operand = v; });
+            apply("rings", [](MemToken& t, int v) { t.ring = v; });
+            apply("phases", [](MemToken& t, int v) { t.phase = v; });
+            apply("genIds", [](MemToken& t, int v) { t.genId = v; });
+            inst->addModifier(std::move(data));
         }
     } else if (attrKey == "mod.gir_action") {
         // The contract parser rejects a malformed record, so the modifier reader must too: an
