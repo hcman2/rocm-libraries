@@ -4200,7 +4200,8 @@ TEST_F(DAGSchedulerPassTest, StalledSaluDoesNotDelayFirstWmma) {
 }
 
 // `owner.anchor` names the fence by its signal, and the token edges all land on the wait, so
-// pinning the anchor alone gives the two halves different windows to drift in.
+// pinning the anchor alone gives the two halves different windows to drift in. This test calls
+// only addGirFrameHazardEdges: both constraints must exist before scheduler planning.
 TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsBothHalvesOfTheBarrier) {
     StinkyInstruction* producer = createMovableTensorLoad(bb, /*s0=*/40, /*s1=*/48, /*ldsToken=*/1);
     auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
@@ -4230,7 +4231,6 @@ TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsBothHalvesOfTheBarrier) {
 
     dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
     dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
-    dag::mirrorGirFenceWaitEdges(regionDag);
 
     const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
         auto from = regionDag.instToId.find(before);
@@ -4242,37 +4242,6 @@ TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsBothHalvesOfTheBarrier) {
     EXPECT_TRUE(ordered(producer, wait));
     EXPECT_TRUE(ordered(signal, consumer));
     EXPECT_TRUE(ordered(wait, consumer)) << "the wait needs the consumer pin too";
-}
-
-TEST_F(DAGSchedulerPassTest, GirFenceMirrorsWaitEdgesAddedAfterFramePlanning) {
-    StinkyInstruction* predecessor =
-        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/1);
-    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
-    StinkyInstruction* successor = createSCmpWritingScc(bb, /*srcSgpr=*/90);
-
-    std::vector<StinkyInstruction*> region;
-    for (IRBase& ir : *bb)
-        if (ir.getType() == IRBase::IRType::StinkyTofu)
-            region.push_back(cast<StinkyInstruction>(&ir));
-
-    GirFrameHazardAnalysis::Result hazards;
-    GirPlanFenceCoverage coverage;
-    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
-    dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
-    dag::addEdgeById(&regionDag.nodes[regionDag.instToId.at(predecessor)],
-                     &regionDag.nodes[regionDag.instToId.at(wait)], regionDag.graph);
-    dag::addEdgeById(&regionDag.nodes[regionDag.instToId.at(wait)],
-                     &regionDag.nodes[regionDag.instToId.at(successor)], regionDag.graph);
-
-    const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
-        return regionDag.graph[regionDag.instToId.at(before)].contains(
-            regionDag.instToId.at(after));
-    };
-    EXPECT_FALSE(ordered(predecessor, signal));
-    EXPECT_FALSE(ordered(signal, successor));
-    dag::mirrorGirFenceWaitEdges(regionDag);
-    EXPECT_TRUE(ordered(predecessor, signal));
-    EXPECT_TRUE(ordered(signal, successor));
 }
 
 // A matching WAR relation owned by a neighboring path must not cross this split pair. Exact
@@ -4315,7 +4284,6 @@ TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsMissingWarPathAndLeavesScalarFree
 
     dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
     dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
-    dag::mirrorGirFenceWaitEdges(regionDag);
 
     const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
         auto from = regionDag.instToId.find(before);
@@ -4379,7 +4347,6 @@ TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsRingAliasedWarRead) {
 
     dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
     dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
-    dag::mirrorGirFenceWaitEdges(regionDag);
     EXPECT_TRUE(
         regionDag.graph[regionDag.instToId.at(priorRead)].contains(regionDag.instToId.at(signal)));
     EXPECT_TRUE(
@@ -4433,7 +4400,6 @@ TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsFollowingForwardRingAlias) {
 
     dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
     dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
-    dag::mirrorGirFenceWaitEdges(regionDag);
     EXPECT_TRUE(
         regionDag.graph[regionDag.instToId.at(signal)].contains(regionDag.instToId.at(laterRead)));
     EXPECT_TRUE(
@@ -4487,7 +4453,6 @@ TEST_F(DAGSchedulerPassTest, GirFenceWindowDoesNotProjectLoopWrapRingAlias) {
 
     dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
     dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
-    dag::mirrorGirFenceWaitEdges(regionDag);
     EXPECT_FALSE(
         regionDag.graph[regionDag.instToId.at(signal)].contains(regionDag.instToId.at(laterRead)));
     EXPECT_FALSE(
@@ -4551,7 +4516,6 @@ TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsNonNeighborButNotExactNeighborWar
 
     dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
     dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
-    dag::mirrorGirFenceWaitEdges(regionDag);
     const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
         return regionDag.graph[regionDag.instToId.at(before)].contains(
             regionDag.instToId.at(after));
@@ -4597,7 +4561,6 @@ TEST_F(DAGSchedulerPassTest, GirFenceWindowDoesNotProjectPrecedingExactWarPath) 
 
     dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
     dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
-    dag::mirrorGirFenceWaitEdges(regionDag);
     const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
         return regionDag.graph[regionDag.instToId.at(before)].contains(
             regionDag.instToId.at(after));
@@ -4646,7 +4609,6 @@ TEST_F(DAGSchedulerPassTest, GirFenceWindowDoesNotProjectMixedDirectionWarPaths)
 
     dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
     dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
-    dag::mirrorGirFenceWaitEdges(regionDag);
     const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
         return regionDag.graph[regionDag.instToId.at(before)].contains(
             regionDag.instToId.at(after));
@@ -4697,7 +4659,6 @@ TEST_F(DAGSchedulerPassTest, NonSplitGirFenceKeepsExactOwnerEndpoints) {
 
     dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
     dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
-    dag::mirrorGirFenceWaitEdges(regionDag);
 
     const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
         auto from = regionDag.instToId.find(before);
@@ -4742,7 +4703,6 @@ TEST_F(DAGSchedulerPassTest, LoopCarriedGirHazardPinsTheFenceWithoutASameTripEdg
 
     dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
     dag::addGirFrameHazardEdges(regionDag, hazards, coverage);
-    dag::mirrorGirFenceWaitEdges(regionDag);
 
     const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
         auto from = regionDag.instToId.find(before);
