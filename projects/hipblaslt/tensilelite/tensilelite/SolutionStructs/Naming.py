@@ -29,6 +29,7 @@ from ..Common.RequiredParameters import getRequiredParametersMin, getRequiredPar
 from ..Common.Utilities import isMxf4SubtilePath, plsinDataTypes, printWarning, storeCachelineAlignEnabled
 from ..Common.ValidParameters import parseStinkyTofuRegisterAllocation
 from ..Components.LoopModel.Order import FACTOR_PARAM
+from ..Components.LoopModel.WmmaOrder import digest as wmmaOrderDigest
 
 from .Problem import ProblemType
 
@@ -177,6 +178,9 @@ def getParameterValueAbbreviation(key, value):
     return f"{value[0]}{value[1]}{value[2]:x}"
   if key == "StinkyTofuRegisterAllocation":
     return _registerAllocationAbbreviation(value)
+  if key == "WmmaOrder":
+    # The whole list would be hundreds of characters; its digest names the order exactly.
+    return wmmaOrderDigest(value)
   compositieTypes = (dict, list, tuple,)
   if not isinstance(value, compositieTypes):
     return getPrimitiveParameterValueAbbreviation(key, value)
@@ -411,6 +415,13 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     # The factor IS the nest, so it is named whenever it makes an axis -- including where
     # TDMSplit pins it, which the name would otherwise only imply.  A factor of 1 adds no
     # axis and naming it would rename every kernel that has none.
+    # An explicit WMMA order is named by its digest, and only when there is one: every kernel
+    # without it keeps the name it has.
+    if state.get("UseLoopModel", False) and state.get("WmmaOrder"):
+      requiredParametersTemp.add("WmmaOrder")
+    else:
+      requiredParametersTemp.discard("WmmaOrder")
+
     for _factorParam in FACTOR_PARAM.values():
       if state.get("UseLoopModel", False) and int(state.get(_factorParam, 1) or 1) > 1:
         requiredParametersTemp.add(_factorParam)

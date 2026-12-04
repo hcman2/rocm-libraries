@@ -185,6 +185,7 @@ def getRequiredParametersMin() -> set:
         'WmmaFactorM',
         'WmmaFactorN',
         'WmmaFactorK',
+        'WmmaOrder',
         'UseSgprForGRO',
         'VectorStore',
         'VectorWidthA',

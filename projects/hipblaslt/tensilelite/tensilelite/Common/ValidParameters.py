@@ -1332,6 +1332,19 @@ validParameters = { # we need to make sure this matches develop
     "WmmaFactorM": [-1] + list(range(1, 17)),
     "WmmaFactorN": [-1] + list(range(1, 17)),
     "WmmaFactorK": [-1] + list(range(1, 17)),
+    # An explicit issue order for the WMMAs of ONE trip of the main loop: a list with one
+    # [m, n, k] entry per WMMA, in issue order.
+    #   m : A wave tile, 0 <= m < MIWaveTile[0]
+    #   n : B wave tile, 0 <= n < MIWaveTile[1]
+    #   k : reduction substep, 0 <= k < LoopIters
+    # Every (m, n, k) must appear exactly once.  Any order is accepted (k need not rise within a
+    # tile); the result is validated against the CPU like any other kernel.
+    # [] : no explicit order -- WmmaInnerOrder/WmmaOuterOrder/WmmaFactor derive it.
+    # Needs UseLoopModel.  Does not combine with HalfPLR or InitCIterWmma.  The order is applied to
+    # the finished GIR, so the register rings must be able to carry it: an order that would read a
+    # register after its refill is refused with the VgprAlloc to raise.
+    # A benchmark parameter is a list of candidates, so one order is written [ [[0,0,0], ...] ].
+    "WmmaOrder": -1,
     # 0  : Generate original Store blocks: NonEdgeN, ThenN, and Then1 for StoreVectorWidth N
     # 1  : Generate adaptive Store blocks: NonEdgeN, ThenN, ThenN/2, ..., Then1 and select by runtime problem size
     "AdaptiveGemm": [0, 1],
@@ -1716,6 +1729,21 @@ def checkSpaceFillAlgoIsValid(name, value):
                 raise Exception(msgBase.format(name, value))
 
 
+def checkWmmaOrderIsValid(name, value):
+    """Shape only: a list of [m, n, k] integer triples.  Whether it is a permutation of THIS
+    solution's WMMAs needs the wave tile and LoopIters, so `Components.LoopModel.WmmaOrder` checks
+    that once the solution is built."""
+    msgBase = "Invalid parameter value: {} = {}\n{}"
+    if not isinstance(value, (list, tuple)):
+        raise Exception(msgBase.format(name, value, "Must be a list of [m, n, k] entries"))
+    for position, entry in enumerate(value):
+        if (not isinstance(entry, (list, tuple)) or len(entry) != 3
+                or any(isinstance(part, bool) or not isinstance(part, int) for part in entry)):
+            raise Exception(msgBase.format(
+                name, value if len(str(value)) < 200 else str(value)[:200] + "...",
+                "Entry %d = %s must be [m, n, k] with three integers" % (position, entry)))
+
+
 def checkSpaceFillAlgoWGMIsValid(name, value):
     if type(value) != list:
         msgBase = "Invalid parameter value: {} = {}\nMust be a nested list of values"
@@ -1830,6 +1858,8 @@ def checkParametersAreValid(
             checkSpaceFillAlgoIsValid(name, value)
         elif name == "SFCWGM":
             checkSpaceFillAlgoWGMIsValid(name, value)
+        elif name == "WmmaOrder":
+            checkWmmaOrderIsValid(name, value)
         elif name == "StinkyTofuRegisterAllocation":
             checkStinkyTofuRegisterAllocationIsValid(name, value)
 

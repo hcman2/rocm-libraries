@@ -65,7 +65,7 @@ from ..Components.TDMFuse import TDM_FUSE_GROUPING, TDM_SCALE_TENSORS, tdmBothTe
                                        tdmPapRejectReason, tdmSeparateABDescriptors, tdmWavePartition, \
                                        tdmWaveSeparated
 from ..Components.NonTemporal import ntBitIgnored, tdmAbsentHints, tdmIgnoredHints
-from ..Components.LoopModel import Order, Registers
+from ..Components.LoopModel import Order, Registers, WmmaOrder
 from ..Common.TypeValidationErrors import ConfigTypeError
 from ..CustomKernels import isCustomKernelConfig, supportsUserSgprKernargPreload, validateCustomPersistentArgs
 from ..Components import TDMSplit
@@ -1209,6 +1209,13 @@ class Solution(collections.abc.Mapping):
       reject(state, printRejectionReason,
              "WmmaInnerOrder/WmmaOuterOrder require UseLoopModel (the traversal order is a "
              "LoopModel-only knob)")
+      return
+
+    # An explicit WMMA order is stated for the LoopModel GIR and means nothing off it.  `[]` is
+    # the default (derive from the nest), so only a stated order is refused here.
+    if state.get("WmmaOrder") and not state.get("UseLoopModel", False):
+      reject(state, printRejectionReason,
+             "WmmaOrder requires UseLoopModel (an explicit WMMA order is a LoopModel-only knob)")
       return
 
     # Same for the extra axis: only the LoopModel nest has one to add.  Measured against what
@@ -8660,6 +8667,8 @@ class Solution(collections.abc.Mapping):
         # LoopIters is known only here, so this is also where WmmaFactorK is checked to
         # divide it -- Order.axes factors every axis and raises ValueError when one does not.
         Registers.calculate(state)
+        # MIWaveTile and LoopIters are both final here, which is what the order is checked against.
+        WmmaOrder.calculate(state)
       except (RuntimeError, ValueError) as error:
         reject(state, printRejectionReason, str(error))
         return

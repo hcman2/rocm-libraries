@@ -19,6 +19,7 @@ from ...Lowering.gir.passes.manual_schedule import (
     ManualSchedulePass,
     schedule_cache_tag,
 )
+from ...Lowering.gir.passes.wmma_order import WmmaOrderPass
 
 from .Theta import loopModelTheta, namingSolution
 
@@ -128,6 +129,15 @@ def loopModelGirProgram(writer, kernel):
                 len(passes),
             )
             passes.insert(insertion, manual)
+        if kernel.get("WmmaOrder"):
+            # An explicit WMMA order is applied where the nest's order is already final, and
+            # ahead of a manual schedule so that file's fingerprint is of the reordered GIR.
+            insertion = next(
+                (index for index, item in enumerate(passes)
+                 if item.__class__.__name__ in ("ManualSchedulePass", "CollectPendingMarksPass")),
+                len(passes),
+            )
+            passes.insert(insertion, WmmaOrderPass(kernel["WmmaOrder"]))
         run_pipeline(
             prog,
             passes=passes,

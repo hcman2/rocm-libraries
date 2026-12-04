@@ -717,6 +717,7 @@ defaultBenchmarkCommonParameters = [
     {"WmmaFactorM": [-1]},
     {"WmmaFactorN": [-1]},
     {"WmmaFactorK": [-1]},
+    {"WmmaOrder": [[]]},
     {"SpaceFillingAlgo": [[]]},
     {"SFCWGM": [[[1,1],[1,1]]]},
     {"AdaptiveGemm": [0]},
